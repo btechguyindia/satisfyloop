@@ -203,9 +203,15 @@ export class AudioEngine {
   }
 
   playMemeSound(name = this.settings.memeSound, velocity = 0.8) {
-    if (!this.ctx || !this.enabled || !name || name === 'none') return;
-    const seed = (this.eventSeed++ % 100000) + 1;
-    playMeme(this.ctx, this._eventDest(), name, velocity, this.ctx.currentTime, seed);
+    if (!this.enabled || !name || name === 'none') return;
+    if (!this.ctx) this._init();
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    try {
+      const seed = (this.eventSeed++ % 100000) + 1;
+      playMeme(this.ctx, this._eventDest(), name, velocity, this.ctx.currentTime, seed);
+    } catch (e) {
+      console.warn('Meme SFX failed:', e);
+    }
   }
 
   triggerASMR(type = 'click', velocity = 0.3) {

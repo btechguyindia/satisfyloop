@@ -224,6 +224,14 @@ export default function App() {
     return next;
   }, []);
 
+  const resetSettings = useCallback(() => {
+    const next = defaultSettings(randomSeedString());
+    setSettings(next);
+    setTrendQuery('');
+    setTrendFamily('All');
+    setStatus('Settings reset to defaults.');
+  }, []);
+
   const togglePlay = useCallback(() => {
     const loop = loopRef.current;
     if (!loop) return;
@@ -525,6 +533,7 @@ export default function App() {
           <button className={`btn ${recording ? 'danger' : 'primary'}`} onClick={handleRecordToggle}>{recording ? 'Stop Recording' : 'Record'}</button>
           <button className="btn" onClick={handleNewSeed}>New Seed</button>
           <button className="btn" onClick={randomize}>Randomize</button>
+          <button className="btn" onClick={resetSettings}>Reset Settings</button>
           <button className="btn" onClick={handleAutoGenerate} disabled={recording}>Auto-Generate</button>
           <span className="kbd"><kbd>Space</kbd> pause <kbd>R</kbd> record <kbd>N</kbd> new seed</span>
         </div>
@@ -657,7 +666,7 @@ export default function App() {
             </select>
           </div>
           <Slider label="Meme Level" value={settings.memeLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('memeLevel', v)} />
-          <button className="btn" onClick={async () => { await ensureAudio(); audioRef.current?.playMemeSound(settings.memeSound, 0.9); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
+          <button className="btn" onClick={async () => { await ensureAudio(); audioRef.current?.playMemeSound(settings.memeSound, 0.9); setStatus(settings.memeSound === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${settings.memeSound}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
         </div>
 
         <div className="panel">
