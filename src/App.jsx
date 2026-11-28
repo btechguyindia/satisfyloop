@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { BASE_SCENES, TREND_SCENES, getScene } from './scenes/index.js';
+import { BASE_SCENES, TREND_SCENES, THREE_D_SCENES, getScene } from './scenes/index.js';
 import { PALETTES } from './utils/palettes.js';
 import { SCALES, ROOT_NOTES } from './utils/scales.js';
 import { RESOLUTIONS, DURATIONS, INSTRUMENTS, defaultSettings } from './utils/presets.js';
@@ -15,6 +15,7 @@ import { uploadVideo } from './youtube/youtube.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
+const THREE_D_SCENE_OPTIONS = THREE_D_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -73,6 +74,8 @@ export default function App() {
   const [trendQuery, setTrendQuery] = useState('');
   const [trendFamily, setTrendFamily] = useState('All');
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
+  const [dimensionMode, setDimensionMode] = useState(() => localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d');
+  const [soundOn, setSoundOn] = useState(true);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -201,9 +204,33 @@ export default function App() {
     localStorage.setItem('sl_layout_mode', String(mode));
   };
 
+  const changeDimension = (mode) => {
+    if (mode === dimensionMode) return;
+    setDimensionMode(mode);
+    localStorage.setItem('sl_dimension_mode', mode);
+    const ids = mode === '3d' ? THREE_D_SCENE_OPTIONS : BASE_SCENE_OPTIONS;
+    if (!ids.some(s => s.id === settingsRef.current.scene)) {
+      updateSetting('scene', ids[0].id);
+      setStatus(mode === '3d' ? '3D mode: pick an animated scene below.' : '2D mode: pick a scene below.');
+    } else {
+      setStatus(mode === '3d' ? '3D mode enabled.' : '2D mode enabled.');
+    }
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    const eng = audioRef.current;
+    if (eng) {
+      eng.enabled = next;
+      if (eng.ctx) eng.master?.gain.setTargetAtTime(next ? settingsRef.current.volume : 0, eng.ctx.currentTime, 0.05);
+    }
+    setStatus(next ? 'Sound on.' : 'Sound muted.');
+  };
+
   const randomize = useCallback(() => {
     const rng = createRng(randomSeedString());
-    const allSceneIds = [...BASE_SCENE_OPTIONS.map(s => s.id), ...TREND_SCENE_OPTIONS.map(s => s.id)];
+    const allSceneIds = [...BASE_SCENE_OPTIONS.map(s => s.id), ...THREE_D_SCENE_OPTIONS.map(s => s.id), ...TREND_SCENE_OPTIONS.map(s => s.id)];
     const scene = rng.pick(allSceneIds);
     const palette = Math.floor(rng() * PALETTES.length);
     const scale = rng.pick(Object.keys(SCALES));
@@ -501,7 +528,7 @@ export default function App() {
   }).slice(0, 60);
 
   return (
-    <div className={`app ${layoutMode === 2 ? 'app--split' : ''}`}>
+    <div className={`app ${layoutMode === 2 ? 'app--split' : ''} ${dimensionMode === '3d' ? 'app--3d' : ''}`}>
       <main className="preview-pane">
         <div className="header">
           <div className="brand">
@@ -509,6 +536,10 @@ export default function App() {
             <span>Oddly satisfying, generated in code</span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="mode-toggle" role="group" aria-label="Dimension mode">
+              <button type="button" className={dimensionMode === '2d' ? 'active' : ''} onClick={() => changeDimension('2d')} aria-pressed={dimensionMode === '2d'} title="2D scenes">◈ 2D</button>
+              <button type="button" className={dimensionMode === '3d' ? 'active' : ''} onClick={() => changeDimension('3d')} aria-pressed={dimensionMode === '3d'} title="3D scenes">◉ 3D</button>
+            </div>
             <div className="layout-toggle" role="group" aria-label="Layout mode">
               <button type="button" className={layoutMode === 1 ? 'active' : ''} onClick={() => changeLayout(1)} aria-pressed={layoutMode === 1} title="Layout 1: full preview with controls sidebar">1 <span>Classic</span></button>
               <button type="button" className={layoutMode === 2 ? 'active' : ''} onClick={() => changeLayout(2)} aria-pressed={layoutMode === 2} title="Layout 2: half preview, half configuration">2 <span>Split</span></button>
@@ -529,8 +560,9 @@ export default function App() {
         </div>
 
         <div className="transport">
-          <button className="btn" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>{playing ? 'Pause' : 'Play'}</button>
+          <button className="btn" onClick={togglePlay} aria-label={playing ? 'Pause animation and sound' : 'Play animation and sound'}>{playing ? 'Pause Anim & Sound' : 'Play Anim & Sound'}</button>
           <button className={`btn ${recording ? 'danger' : 'primary'}`} onClick={handleRecordToggle}>{recording ? 'Stop Recording' : 'Record'}</button>
+          <button className={`btn sound-btn ${soundOn ? 'on' : 'off'}`} onClick={toggleSound} aria-pressed={soundOn}>{soundOn ? '♪ Sound On' : '♪ Muted'}</button>
           <button className="btn" onClick={handleNewSeed}>New Seed</button>
           <button className="btn" onClick={randomize}>Randomize</button>
           <button className="btn" onClick={resetSettings}>Reset Settings</button>
@@ -571,7 +603,19 @@ export default function App() {
           <h3>Base Scenes</h3>
           <div className="scene-grid">
             {BASE_SCENE_OPTIONS.map(s => (
-              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => updateSetting('scene', s.id)} aria-pressed={settings.scene === s.id}>
+              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+                {s.name}
+                <small>{s.description}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="panel panel--3d">
+          <h3>3D Motion <span className="badge">NEW</span></h3>
+          <div className="scene-grid">
+            {THREE_D_SCENE_OPTIONS.map(s => (
+              <button key={s.id} className={`scene-card scene-3d ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '3d') changeDimension('3d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
                 {s.name}
                 <small>{s.description}</small>
               </button>
@@ -593,7 +637,7 @@ export default function App() {
           </div>
           <div className="scene-grid" style={{ maxHeight: 260, overflowY: 'auto', paddingRight: 2 }}>
             {filteredTrends.map(s => (
-              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => updateSetting('scene', s.id)} aria-pressed={settings.scene === s.id}>
+              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
                 {s.name}
                 <small>{s.description}</small>
               </button>
@@ -666,7 +710,7 @@ export default function App() {
             </select>
           </div>
           <Slider label="Meme Level" value={settings.memeLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('memeLevel', v)} />
-          <button className="btn" onClick={async () => { await ensureAudio(); audioRef.current?.playMemeSound(settings.memeSound, 0.9); setStatus(settings.memeSound === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${settings.memeSound}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
+          <button className="btn" onClick={async () => { await ensureAudio(); const name = settings.memeSound; if (name !== 'none') await audioRef.current?.loadMeme?.(name === 'meowMeow' ? 'meow' : name); audioRef.current?.playMemeSound(name, 0.9); setStatus(name === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${name}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
         </div>
 
         <div className="panel">

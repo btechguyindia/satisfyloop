@@ -109,6 +109,20 @@ export function playNote(ctx, destination, preset, freq, velocity = 0.7, when = 
       });
       envParam(out.gain, now, 0.0001, 1, 0.02, 0.2, 0.9, 0.8, dur);
     },
+    sparkle: () => {
+      const dur = 0.9;
+      [1, 2.02, 3.01, 4.98, 6.03].forEach((ratio, i) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq * ratio, now);
+        const gain = v * [0.26, 0.16, 0.1, 0.06, 0.035][i];
+        envParam(g.gain, now, 0.0001, gain, 0.002, 0.09 + i * 0.02, gain * 0.12, 0.6, dur * 0.4);
+        osc.connect(g); g.connect(out);
+        osc.start(now); osc.stop(now + dur + 0.8);
+      });
+      envParam(out.gain, now, 0.0001, 1, 0.001, 0.06, 0.8, 0.5, dur);
+    },
   };
 
   (presets[preset] || presets.softBell)();

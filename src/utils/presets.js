@@ -12,7 +12,7 @@ export const DURATIONS = [
   { label: '10 min', value: 600 },
 ];
 
-export const INSTRUMENTS = ['softBell', 'marimba', 'pluck', 'glass', 'kalimba', 'pad'];
+export const INSTRUMENTS = ['softBell', 'marimba', 'pluck', 'glass', 'kalimba', 'pad', 'sparkle'];
 export const TEMPOS = [60, 72, 80, 90, 100, 110, 120];
 
 export function defaultSettings(seed) {
@@ -20,7 +20,7 @@ export function defaultSettings(seed) {
     seed: seed || 'satisfyloop',
     scene: 'bouncingBalls',
     palette: 0,
-    resolution: '1080p',
+    resolution: 'shorts',
     duration: 30,
     speed: 1,
     gravity: 1,

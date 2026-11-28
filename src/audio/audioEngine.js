@@ -30,6 +30,21 @@ export class AudioEngine {
     this.enabled = true;
     this.started = false;
     this.eventSeed = 1000;
+    this.memeBuffers = new Map();
+    this.memeLoading = new Map();
+    this.lastMemeAt = 0;
+    this.memeFiles = {
+      faahhh: '/meme-sounds/faahhh.mp3',
+      meow: '/meme-sounds/meow.mp3',
+      meowMeow: '/meme-sounds/meow.mp3',
+      bark: '/meme-sounds/bark.mp3',
+      vineBoom: '/meme-sounds/vine-boom.mp3',
+      bruh: '/meme-sounds/bruh.mp3',
+      airhorn: '/meme-sounds/airhorn.mp3',
+      bonk: '/meme-sounds/bonk.mp3',
+      popCat: '/meme-sounds/pop-cat.mp3',
+      sadTrombone: '/meme-sounds/sad-trombone.mp3',
+    };
   }
 
   async ensureRunning() {
@@ -46,7 +61,7 @@ export class AudioEngine {
     const ctx = this.ctx;
 
     this.master = ctx.createGain();
-    this.master.gain.value = this.settings.volume;
+    this.master.gain.value = this.enabled ? this.settings.volume : 0;
 
     this.compressor = ctx.createDynamicsCompressor();
     this.compressor.threshold.value = -18;
@@ -100,7 +115,7 @@ export class AudioEngine {
     this.settings = { ...prev, ...next };
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    if (this.master) this.master.gain.setTargetAtTime(this.settings.volume, now, 0.05);
+    if (this.master) this.master.gain.setTargetAtTime(this.enabled ? this.settings.volume : 0, now, 0.05);
     if (this.ambientGain) this.ambientGain.gain.setTargetAtTime(this.settings.ambient, now, 0.1);
     if (this.asmrGain) this.asmrGain.gain.setTargetAtTime(this.settings.asmr, now, 0.1);
     const ambientChanged =
@@ -108,6 +123,9 @@ export class AudioEngine {
       (next.root !== undefined && next.root !== prev.root) ||
       (next.scale !== undefined && next.scale !== prev.scale);
     if (ambientChanged) this._restartAmbient();
+    if (next.memeSound !== undefined && next.memeSound !== 'none') {
+      this.loadMeme(next.memeSound === 'meowMeow' ? 'meow' : next.memeSound);
+    }
   }
 
   _startAmbient() {
@@ -179,10 +197,22 @@ export class AudioEngine {
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     const vel = Math.max(0, Math.min(1, (event.velocity ?? event.speed ?? 0.5)));
     if (vel < 0.03) return;
+
+    // If a meme sound is selected, use it for interactions instead of the normal note.
+    if (this.settings.memeSound && this.settings.memeSound !== 'none') {
+      const nowMs = performance.now();
+      const cooldown = 120; // ms, prevents overlap spam
+      if (nowMs - this.lastMemeAt >= cooldown && vel > 0.08) {
+        this.lastMemeAt = nowMs;
+        this.playMemeSound(this.settings.memeSound, Math.min(1, 0.45 + vel * 0.7));
+      }
+      return;
+    }
+
     const value = event.value ?? event.pitch ?? 0.5;
     const freq = event.freq || this.noteForValue(value, event.range || 14, event.octave ?? 0);
     const volume = Math.min(1, 0.15 + vel * 0.85) * (event.gain ?? 1);
-    playNote(this.ctx, this._eventDest(), this.settings.instrument, freq, volume, this.ctx.currentTime + (event.delay || 0));
+    playNote(this.ctx, this._eventDest(), event.instrument || this.settings.instrument, freq, volume, this.ctx.currentTime + (event.delay || 0));
 
     // ASMR layer on stronger hits
     if (vel > 0.15 && this.settings.asmr > 0.01) {
@@ -190,16 +220,48 @@ export class AudioEngine {
       if ((event.type === 'click' || vel > 0.6)) playClick(this.ctx, this.asmrGain, vel * 0.7, this.ctx.currentTime, seed);
       else if (event.type === 'whoosh') playWhoosh(this.ctx, this.asmrGain, vel * 0.5, this.ctx.currentTime, seed);
     }
+  }
 
-    // Meme SFX (synthesized) - occasional trigger to avoid spam
-    if (this.settings.memeSound && this.settings.memeSound !== 'none') {
-      const chance = 0.03 + (this.settings.memeLevel || 0.35) * 0.08;
-      const seed = (this.eventSeed++ % 100000) + 1;
-      const roll = ((seed * 9301 + 49297) % 233280) / 233280;
-      if (vel > 0.25 && roll < chance) {
-        playMeme(this.ctx, this._eventDest(), this.settings.memeSound, Math.min(1, vel * 0.9), this.ctx.currentTime, seed);
+  async loadMeme(name) {
+    if (!name || name === 'none') return null;
+    const file = this.memeFiles[name];
+    if (!file) return null;
+    if (this.memeBuffers.has(name)) return this.memeBuffers.get(name);
+    if (this.memeLoading.has(name)) return this.memeLoading.get(name);
+    if (!this.ctx) this._init();
+    const p = (async () => {
+      try {
+        const res = await fetch(file);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const arr = await res.arrayBuffer();
+        const buf = await this.ctx.decodeAudioData(arr.slice(0));
+        this.memeBuffers.set(name, buf);
+        return buf;
+      } catch (e) {
+        console.warn('Failed to load meme sound', name, e);
+        this.memeBuffers.set(name, null);
+        return null;
+      } finally {
+        this.memeLoading.delete(name);
       }
-    }
+    })();
+    this.memeLoading.set(name, p);
+    return p;
+  }
+
+  _playMemeBuffer(name, velocity = 0.8, when = null) {
+    const buf = this.memeBuffers.get(name);
+    if (!buf || !this.ctx) return false;
+    const t = Math.max(this.ctx.currentTime, when ?? this.ctx.currentTime);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    const v = Math.max(0.05, Math.min(1.2, velocity));
+    g.gain.setValueAtTime(v, t);
+    src.connect(g);
+    g.connect(this._eventDest());
+    src.start(t);
+    return true;
   }
 
   playMemeSound(name = this.settings.memeSound, velocity = 0.8) {
@@ -207,6 +269,17 @@ export class AudioEngine {
     if (!this.ctx) this._init();
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     try {
+      // Special case: meowMeow plays twice
+      if (name === 'meowMeow') {
+        if (this._playMemeBuffer('meow', velocity, this.ctx.currentTime)) {
+          this._playMemeBuffer('meow', velocity * 0.95, this.ctx.currentTime + 0.22);
+          return;
+        }
+      } else if (this._playMemeBuffer(name, velocity)) {
+        return;
+      }
+      // If not loaded yet, kick off load and fallback to synth for immediate feedback
+      this.loadMeme(name === 'meowMeow' ? 'meow' : name);
       const seed = (this.eventSeed++ % 100000) + 1;
       playMeme(this.ctx, this._eventDest(), name, velocity, this.ctx.currentTime, seed);
     } catch (e) {
