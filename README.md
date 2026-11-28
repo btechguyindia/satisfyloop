@@ -1,0 +1,181 @@
+# SatisfyLoop
+
+SatisfyLoop is a single-page, browser-based creative coding app that generates oddly satisfying animation videos using real-time physics and procedural audio. Every frame is rendered live from code, and all sound is synthesized with the Web Audio API.
+
+## Features
+
+- **8 built-in scenes**: Bouncing Balls & Pegs, Plinko Chimes, Rotating Rings, Domino Chain, Kinetic Sand Flow, Gear & Pendulum Waves, Morphing Shapes, Marble Run.
+- **Deterministic seeds**: same seed + settings = same simulation.
+- **Procedural audio**: collision-triggered notes mapped to musical scales, synth instrument presets, ambient pad, ASMR clicks/whooshes, master compressor/limiter/reverb.
+- **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.
+- **Presets**: 1080p (16:9), 4K (16:9), 1080x1920 Shorts (9:16).
+- **Duration control**: 15s, 30s, 60s, 3 min, 10 min (and more in UI).
+- **Auto thumbnail**: captures the most interesting frame during recording.
+- **Optional MP4 conversion**: in-browser `ffmpeg.wasm` (loaded on demand from CDN).
+- **YouTube upload**: OAuth 2.0 + YouTube Data API v3 resumable upload, with editable metadata templates.
+- **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports.
+- **Keyboard shortcuts**: `Space` pause/play, `R` record/stop, `N` new seed.
+
+## Tech
+
+- React + Vite (UI)
+- HTML5 Canvas 2D (rendering)
+- Custom fixed-timestep deterministic physics/helpers (60 FPS simulation)
+- Web Audio API (procedural music/SFX)
+- MediaRecorder API (recording)
+- Optional ffmpeg.wasm (MP4 conversion)
+
+## Setup
+
+### Prerequisites
+
+- Node.js 18+ (recommended 20+)
+- npm
+
+### Install
+
+```bash
+npm install
+```
+
+### Run (development)
+
+```bash
+npm run dev
+```
+
+Open the local URL printed by Vite (usually `http://localhost:5173`).
+
+### Build
+
+```bash
+npm run build
+```
+
+### Preview production build
+
+```bash
+npm run preview
+```
+
+## Offline behavior
+
+Core generation, audio, rendering, and WebM recording work offline after the app is loaded/built and assets are available. The optional MP4 conversion uses `ffmpeg.wasm` loaded from a CDN on first use, so it requires internet unless you self-host those assets.
+
+## Recording notes
+
+- Click/tap once to enable audio (browser autoplay policy).
+- Recording captures the canvas at the selected resolution and mixes audio from the Web Audio graph.
+- For long recordings (10+ minutes), MediaRecorder chunks are collected via `timeslice` to reduce memory pressure.
+- If VP9/Opus is unsupported, the recorder falls back to other supported WebM codecs.
+
+## YouTube API setup
+
+SatisfyLoop can upload directly to YouTube from the browser using OAuth 2.0 and the YouTube Data API v3.
+
+### 1. Create a Google Cloud project
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/).
+2. Create a new project (or select an existing one).
+3. Enable **YouTube Data API v3** for the project:
+   - APIs & Services → Library → search "YouTube Data API v3" → Enable.
+
+### 2. Configure OAuth consent screen
+
+1. APIs & Services → OAuth consent screen.
+2. Choose **External** (for personal/testing use) unless you have a Workspace internal app.
+3. Fill in app name, support email, and developer contact.
+4. Add scope: `https://www.googleapis.com/auth/youtube.upload`.
+5. Add your Google account as a **Test user** while the app is in testing mode.
+6. Save.
+
+### 3. Create OAuth Client ID
+
+1. APIs & Services → Credentials → Create Credentials → **OAuth client ID**.
+2. Application type: **Web application**.
+3. Add Authorized JavaScript origins:
+   - `http://localhost:5173` (Vite dev)
+   - Any production origin where you host SatisfyLoop
+4. Create and copy the Client ID (looks like `xxxx.apps.googleusercontent.com`).
+
+### 4. Use in SatisfyLoop
+
+1. Open SatisfyLoop.
+2. In the **YouTube Upload** panel, paste your OAuth Client ID.
+3. Record a video.
+4. Edit the generated title/description/tags.
+5. Choose privacy, category, and "Made for kids" setting.
+6. Click **Upload to YouTube** and grant consent.
+
+### Important verification note
+
+Unverified Google API projects in testing mode may upload videos as **private** and can have restricted quota/audience until the app is verified/audited. For public uploads at scale, complete Google's OAuth verification and YouTube API compliance/audit requirements as applicable.
+
+### Manual fallback
+
+If you don't want to configure API access, use **Download Video** + **Copy Metadata** and upload manually in YouTube Studio.
+
+## Determinism
+
+- All simulation randomness uses a seeded PRNG (`seed` field).
+- Physics runs on a fixed 60 FPS timestep.
+- Reusing the same seed, scene, palette, resolution, and simulation settings reproduces the same animation behavior.
+
+## 10 Extra Scene Ideas
+
+1. **Newton's Cradle Glow** — A row of pendulum balls with energy transfer, soft bloom, and chord arpeggios on impacts.
+2. **Bubble Pop Symphony** — Rising bubbles merge/pop at tuned pitches with shimmering caustics.
+3. **Magnetic Ferrofluid** — Particle spikes reacting to moving magnetic points with bassy pulses.
+4. **Rain on Glass** — Droplets slide, merge, and trigger tiny bell tones; loopable ambient rain.
+5. **Spiral Conveyor** — Balls roll along spiraling tracks through gates that play scale steps.
+6. **Stacking Blocks Zen** — Soft blocks drop and settle into perfect stacks with muted thuds.
+7. **Laser Mirror Maze** — Beams bounce off rotating mirrors, hitting targets that trigger notes.
+8. **Water Ripple Chimes** — Droplets hit a pool surface; ripple intersections map to pentatonic notes.
+9. **Pendulum Paint** — Phase-aligned pendulums draw evolving symmetric trails with ambient pads.
+10. **Clockwork Escapement** — Precision gears and escapement ticks with mechanical ASMR and metallic tones.
+
+## Project structure
+
+```text
+satisfyloop/
+  index.html
+  package.json
+  vite.config.js
+  README.md
+  LICENSES.md
+  src/
+    main.jsx
+    App.jsx
+    styles.css
+    engine/
+      fixedTimestep.js
+      physics.js
+      renderer.js
+    audio/
+      audioEngine.js
+      instruments.js
+      noise.js
+    scenes/
+      index.js
+      BouncingBalls.js
+      Plinko.js
+      RotatingRings.js
+      DominoChain.js
+      KineticSand.js
+      GearPendulum.js
+      MorphingShapes.js
+      MarbleRun.js
+    recording/
+      recorder.js
+      thumbnail.js
+      ffmpegExport.js
+    youtube/
+      youtube.js
+      metadata.js
+    utils/
+      rng.js
+      palettes.js
+      scales.js
+      presets.js
+      color.js
+```

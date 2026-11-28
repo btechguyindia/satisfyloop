@@ -1,0 +1,31 @@
+import { bouncingBalls } from './BouncingBalls.js';
+import { plinko } from './Plinko.js';
+import { rotatingRings } from './RotatingRings.js';
+import { dominoChain } from './DominoChain.js';
+import { kineticSand } from './KineticSand.js';
+import { gearPendulum } from './GearPendulum.js';
+import { morphingShapes } from './MorphingShapes.js';
+import { marbleRun } from './MarbleRun.js';
+import { TREND_VARIANTS } from './trendCatalog.js';
+import { createTrendScene } from './TrendScene.js';
+
+export const BASE_SCENES = [
+  bouncingBalls,
+  plinko,
+  rotatingRings,
+  dominoChain,
+  kineticSand,
+  gearPendulum,
+  morphingShapes,
+  marbleRun,
+];
+
+export const TREND_SCENES = TREND_VARIANTS.map(v => createTrendScene(v));
+
+export const SCENES = [...BASE_SCENES, ...TREND_SCENES];
+
+export const SCENE_MAP = Object.fromEntries(SCENES.map(s => [s.id, s]));
+
+export function getScene(id) {
+  return SCENE_MAP[id] || SCENES[0];
+}
