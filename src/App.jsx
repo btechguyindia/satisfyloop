@@ -184,8 +184,11 @@ export default function App() {
     settingsRef.current = settings;
     applyResolution(settings.resolution);
     initScene(settings);
+    // Resizing the canvas clears it. Draw one frame immediately so switching
+    // scenes while paused never leaves a black preview.
+    renderFrame(1);
     audioRef.current?.updateSettings(settings);
-  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.gravity, settings.count, settings.size, settings.speed, settings.scale, settings.root, settings.instrument, settings.bpm, settings.volume, settings.ambient, settings.asmr, settings.seamlessLoop, settings.duration, applyResolution, initScene]);
+  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.gravity, settings.count, settings.size, settings.speed, settings.scale, settings.root, settings.instrument, settings.bpm, settings.volume, settings.ambient, settings.asmr, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
 
   useEffect(() => {
     setYtMeta(generateMetadata(settings, videoNumber));
