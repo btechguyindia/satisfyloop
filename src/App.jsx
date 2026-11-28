@@ -47,6 +47,7 @@ export default function App() {
   const recordStartTimeRef = useRef(0);
   const bestThumbRef = useRef({ score: -1, dataUrl: null });
   const autoGenerateRef = useRef(false);
+  const hourlyJobRef = useRef({ pendingUpload: false });
   const batchRef = useRef({ active: false, items: [], index: 0 });
 
   const [settings, setSettings] = useState(() => defaultSettings(randomSeedString()));
@@ -67,8 +68,11 @@ export default function App() {
   const [ytMeta, setYtMeta] = useState(() => generateMetadata(defaultSettings('seed'), Number(localStorage.getItem('sl_video_number') || '1')));
   const [ytProgress, setYtProgress] = useState(null);
   const [ytStatus, setYtStatus] = useState('');
-  const [batchCount, setBatchCount] = useState(3);
+  const [batchCount, setBatchCount] = useState(20);
   const [batchItems, setBatchItems] = useState([]);
+  const [autoHourly, setAutoHourly] = useState(false);
+  const autoHourlyRef = useRef(null);
+  const usedCombosRef = useRef(new Set(JSON.parse(localStorage.getItem('sl_used_combos') || '[]')));
   const [ffmpegBusy, setFfmpegBusy] = useState(false);
   const [ffmpegProgress, setFfmpegProgress] = useState(0);
   const [trendQuery, setTrendQuery] = useState('');
@@ -177,6 +181,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
       loop.stop();
       recorderRef.current?.stop();
+      if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
@@ -292,6 +297,35 @@ export default function App() {
         autoGenerateRef.current = false;
         downloadBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType));
       }
+      // Hourly auto-upload flow
+      if (hourlyJobRef.current.pendingUpload) {
+        hourlyJobRef.current.pendingUpload = false;
+        const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
+        if (clientId) {
+          try {
+            setYtStatus('Uploading hourly auto video...');
+            setYtProgress(0);
+            const file = new File([blob], fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), { type: mimeType || 'video/webm' });
+            const meta = generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')));
+            await uploadVideo({
+              clientId,
+              file,
+              metadata: meta,
+              privacyStatus: ytPrivacy,
+              madeForKids: ytKids,
+              categoryId: ytCategory,
+              onProgress: (p) => setYtProgress(p),
+            });
+            setYtStatus('Hourly auto video uploaded.');
+            setYtProgress(1);
+          } catch (e) {
+            setError(`Hourly upload failed: ${e?.message || e}`);
+            setYtStatus('');
+          }
+        } else {
+          setStatus('Hourly job recorded. Set YouTube OAuth Client ID to auto-upload.');
+        }
+      }
       // Batch flow
       if (batchRef.current.active) {
         const idx = batchRef.current.index;
@@ -300,21 +334,52 @@ export default function App() {
         batchRef.current.items = items;
         setBatchItems(items);
         downloadBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType));
+
+        const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
+        if (clientId) {
+          try {
+            setYtStatus(`Uploading batch item ${idx + 1}/${items.length}...`);
+            setYtProgress(0);
+            const file = new File([blob], fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), { type: mimeType || 'video/webm' });
+            const meta = generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')));
+            await uploadVideo({
+              clientId,
+              file,
+              metadata: meta,
+              privacyStatus: ytPrivacy,
+              madeForKids: ytKids,
+              categoryId: ytCategory,
+              onProgress: (p) => setYtProgress(p),
+            });
+            setYtStatus(`Uploaded batch item ${idx + 1}/${items.length}.`);
+            setYtProgress(1);
+          } catch (e) {
+            setError(`Batch upload failed at item ${idx + 1}: ${e?.message || e}`);
+            setYtStatus('');
+          }
+        }
+
         const nextIdx = idx + 1;
         if (nextIdx < items.length) {
           batchRef.current.index = nextIdx;
           items[nextIdx].status = 'active';
           setBatchItems([...items]);
-          const nextSeed = items[nextIdx].seed;
-          const nextSettings = { ...settingsRef.current, seed: nextSeed };
+          const nextItem = items[nextIdx];
+          const nextSettings = {
+            ...settingsRef.current,
+            seed: nextItem.seed,
+            scene: nextItem.scene || settingsRef.current.scene,
+            palette: nextItem.palette ?? settingsRef.current.palette,
+            resolution: 'shorts',
+          };
           settingsRef.current = nextSettings;
           setSettings(nextSettings);
           applyResolution(nextSettings.resolution);
           initScene(nextSettings);
-          setTimeout(() => { startRecording(); }, 400);
+          setTimeout(() => { startRecording(); }, clientId ? 1200 : 400);
         } else {
           batchRef.current.active = false;
-          setStatus('Batch complete.');
+          setStatus(clientId ? 'Batch complete (recorded + upload attempted).' : 'Batch complete.');
         }
       }
     };
@@ -374,15 +439,29 @@ export default function App() {
 
   const startBatch = async () => {
     const n = Math.max(1, Math.min(20, Number(batchCount) || 1));
-    const items = Array.from({ length: n }, (_, i) => ({ seed: randomSeedString(), status: i === 0 ? 'active' : 'queued', file: '' }));
+    const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
+    const items = Array.from({ length: n }, (_, i) => ({
+      seed: randomSeedString(),
+      scene: allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene,
+      palette: Math.floor(Math.random() * PALETTES.length),
+      status: i === 0 ? 'active' : 'queued',
+      file: '',
+    }));
     batchRef.current = { active: true, items, index: 0 };
     setBatchItems(items);
-    const nextSettings = { ...settingsRef.current, seed: items[0].seed };
+    const nextSettings = {
+      ...settingsRef.current,
+      seed: items[0].seed,
+      scene: items[0].scene,
+      palette: items[0].palette,
+      resolution: 'shorts',
+      duration: Math.max(15, settingsRef.current.duration || 30),
+    };
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
     applyResolution(nextSettings.resolution);
     initScene(nextSettings);
-    setStatus(`Batch started: ${n} videos.`);
+    setStatus(`Batch started: ${n} shorts.`);
     setTimeout(() => startRecording(), 400);
   };
 
@@ -391,6 +470,57 @@ export default function App() {
     setBatchItems(items => items.map(it => it.status === 'active' || it.status === 'queued' ? { ...it, status: 'stopped' } : it));
     if (recorderRef.current?.isRecording()) stopRecording();
     setStatus('Batch stopped.');
+  };
+
+  const pickUniqueCombo = () => {
+    const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
+    for (let i = 0; i < 200; i++) {
+      const scene = allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene;
+      const palette = Math.floor(Math.random() * PALETTES.length);
+      const seed = randomSeedString();
+      const key = `${scene}|${palette}|${seed}`;
+      if (!usedCombosRef.current.has(key)) {
+        usedCombosRef.current.add(key);
+        const arr = Array.from(usedCombosRef.current).slice(-2000);
+        usedCombosRef.current = new Set(arr);
+        localStorage.setItem('sl_used_combos', JSON.stringify(arr));
+        return { scene, palette, seed, key };
+      }
+    }
+    const fallback = { scene: settingsRef.current.scene, palette: Math.floor(Math.random() * PALETTES.length), seed: randomSeedString() };
+    return { ...fallback, key: `${fallback.scene}|${fallback.palette}|${fallback.seed}` };
+  };
+
+  const runHourlyJob = async () => {
+    if (recorderRef.current?.isRecording() || batchRef.current.active) return;
+    const combo = pickUniqueCombo();
+    const next = {
+      ...settingsRef.current,
+      ...combo,
+      resolution: 'shorts',
+      duration: Math.max(15, settingsRef.current.duration || 30),
+    };
+    settingsRef.current = next;
+    setSettings(next);
+    applyResolution(next.resolution);
+    initScene(next);
+    hourlyJobRef.current.pendingUpload = true;
+    setStatus(`Hourly job: recording ${combo.scene} / ${combo.seed}`);
+    setTimeout(() => startRecording(), 400);
+  };
+
+  const stopAutoHourly = () => {
+    if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
+    setAutoHourly(false);
+    setStatus('Auto hourly upload stopped.');
+  };
+
+  const startAutoHourly = () => {
+    if (autoHourlyRef.current) return;
+    setAutoHourly(true);
+    setStatus('Auto hourly upload started (1 video/hour, random unique combo).');
+    runHourlyJob();
+    autoHourlyRef.current = setInterval(() => { runHourlyJob(); }, 60 * 60 * 1000);
   };
 
   const downloadRecording = () => {
@@ -599,8 +729,9 @@ export default function App() {
       </main>
 
       <aside className="sidebar" aria-label="Controls">
-        <div className="panel">
-          <h3>Base Scenes</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Base Scenes</span></summary>
+          <div className="panel-body">
           <div className="scene-grid">
             {BASE_SCENE_OPTIONS.map(s => (
               <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
@@ -609,10 +740,12 @@ export default function App() {
               </button>
             ))}
           </div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel panel--3d">
-          <h3>3D Motion <span className="badge">NEW</span></h3>
+        <details className="panel panel--3d">
+          <summary><span className="panel-title">3D Motion <span className="badge">NEW</span></span></summary>
+          <div className="panel-body">
           <div className="scene-grid">
             {THREE_D_SCENE_OPTIONS.map(s => (
               <button key={s.id} className={`scene-card scene-3d ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '3d') changeDimension('3d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
@@ -621,10 +754,12 @@ export default function App() {
               </button>
             ))}
           </div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Trend Lab (1000)</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Trend Lab (1000)</span></summary>
+          <div className="panel-body">
           <div className="field">
             <label>Search trends <strong>{filteredTrends.length} shown</strong></label>
             <input type="text" value={trendQuery} onChange={e => setTrendQuery(e.target.value)} placeholder="neon, aurora, retro, #0042..." aria-label="Search trend scenes" />
@@ -644,10 +779,12 @@ export default function App() {
             ))}
           </div>
           <div className="meta" style={{ marginTop: 8 }}>1000 unique trend variants generated from modern motion archetypes. Use search/family to explore.</div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Palette</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Palette</span></summary>
+          <div className="panel-body">
           <div className="palette-grid">
             {PALETTES.map((p, i) => (
               <button key={p.name} className={`palette-btn ${settings.palette === i ? 'active' : ''}`} onClick={() => updateSetting('palette', i)} title={p.name} aria-label={`Palette ${p.name}`}>
@@ -656,10 +793,12 @@ export default function App() {
               </button>
             ))}
           </div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Simulation</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Simulation</span></summary>
+          <div className="panel-body">
           <Slider label="Speed" value={settings.speed} min={0.2} max={2} step={0.05} onChange={v => updateSetting('speed', v)} />
           <Slider label="Gravity" value={settings.gravity} min={0.1} max={2.5} step={0.05} onChange={v => updateSetting('gravity', v)} />
           <Slider label="Count" value={settings.count} min={6} max={80} step={1} onChange={v => updateSetting('count', Math.round(v))} />
@@ -668,10 +807,12 @@ export default function App() {
             <label>Seed <strong>{settings.seed}</strong></label>
             <input type="text" value={settings.seed} onChange={e => updateSetting('seed', e.target.value)} aria-label="Seed" />
           </div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Audio</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Audio</span></summary>
+          <div className="panel-body">
           <div className="row">
             <div className="field">
               <label>Scale</label>
@@ -711,10 +852,12 @@ export default function App() {
           </div>
           <Slider label="Meme Level" value={settings.memeLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('memeLevel', v)} />
           <button className="btn" onClick={async () => { await ensureAudio(); const name = settings.memeSound; if (name !== 'none') await audioRef.current?.loadMeme?.(name === 'meowMeow' ? 'meow' : name); audioRef.current?.playMemeSound(name, 0.9); setStatus(name === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${name}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Export</h3>
+        <details className="panel">
+          <summary><span className="panel-title">Export</span></summary>
+          <div className="panel-body">
           <div className="field">
             <label>Resolution</label>
             <select value={settings.resolution} onChange={e => updateSetting('resolution', e.target.value)}>
@@ -731,10 +874,12 @@ export default function App() {
           </div>
           <label className="checkbox"><input type="checkbox" checked={settings.seamlessLoop} onChange={e => updateSetting('seamlessLoop', e.target.checked)} /> Seamless loop (best for short durations)</label>
           <div className="meta">Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code>. WebM/VP9+Opus preferred, with fallback.</div>
-        </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>Batch Mode</h3>
+        <details className="panel" open>
+          <summary><span className="panel-title">Batch Mode</span></summary>
+          <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
             <input type="number" min="1" max="20" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
             {!batchRef.current.active ? <button className="btn" onClick={startBatch} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
@@ -744,10 +889,21 @@ export default function App() {
               <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.seed} <span>{it.status}</span></div>
             ))}
           </div>
-        </div>
+          <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+            <div className="field"><label>Auto Hourly Upload</label></div>
+            <div className="meta" style={{ marginBottom: 8 }}>Creates 1 random unique short every hour and uploads it when YouTube OAuth is configured.</div>
+            <div className="row">
+              {!autoHourly
+                ? <button className="btn" onClick={startAutoHourly} disabled={recording || batchRef.current.active}>Start Hourly Auto</button>
+                : <button className="btn danger" onClick={stopAutoHourly}>Stop Hourly Auto</button>}
+            </div>
+          </div>
+          </div>
+        </details>
 
-        <div className="panel">
-          <h3>YouTube Upload</h3>
+        <details className="panel" open>
+          <summary><span className="panel-title">YouTube Upload</span></summary>
+          <div className="panel-body">
           <div className="field">
             <label>OAuth Client ID</label>
             <input type="text" value={ytClientId} onChange={e => saveYtClientId(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" aria-label="YouTube OAuth Client ID" />
@@ -796,7 +952,8 @@ export default function App() {
             <button className="btn" onClick={copyMetadata}>Copy Metadata</button>
           </div>
           <div className="meta" style={{marginTop:8}}>Unverified API projects may upload as private until audited. See README for setup.</div>
-        </div>
+          </div>
+        </details>
       </aside>
     </div>
   );
