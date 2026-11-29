@@ -32,8 +32,31 @@ function fileBaseName(settings) {
 const AUTH_EMAIL = 'nakateprathmesh999@gmail.com';
 const AUTH_PASS = 'ssg@123';
 
+const HOURLY_FLAG_KEY = 'sl_auto_hourly';
+const HOURLY_RUNS_KEY = 'sl_hourly_runs';
+const HOURLY_LIMIT = 24;
+const HOUR_MS = 60 * 60 * 1000;
+
+function dayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function readHourlyRuns() {
+  const today = dayKey();
+  try {
+    const v = JSON.parse(localStorage.getItem(HOURLY_RUNS_KEY) || '{}');
+    if (v.date === today && Number.isFinite(v.count)) return { date: today, count: v.count };
+  } catch {}
+  return { date: today, count: 0 };
+}
+
+function writeHourlyRuns(v) {
+  try { localStorage.setItem(HOURLY_RUNS_KEY, JSON.stringify(v)); } catch {}
+}
+
 export default function App() {
-  const [authed, setAuthed] = useState(() => sessionStorage.getItem('sl_authed') === '1');
+  const [authed, setAuthed] = useState(() => localStorage.getItem('sl_authed') === '1');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -68,10 +91,17 @@ export default function App() {
   const [ytMeta, setYtMeta] = useState(() => generateMetadata(defaultSettings('seed'), Number(localStorage.getItem('sl_video_number') || '1')));
   const [ytProgress, setYtProgress] = useState(null);
   const [ytStatus, setYtStatus] = useState('');
-  const [batchCount, setBatchCount] = useState(20);
+  const [batchCount, setBatchCount] = useState(24);
+  const [hourlyRuns, setHourlyRuns] = useState(() => readHourlyRuns().count);
   const [batchItems, setBatchItems] = useState([]);
-  const [autoHourly, setAutoHourly] = useState(false);
+  const [autoHourly, setAutoHourly] = useState(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('autohourly') === '1') return true;
+      return localStorage.getItem('sl_auto_hourly') === '1';
+    } catch { return false; }
+  });
   const autoHourlyRef = useRef(null);
+  const startAutoHourlyRef = useRef(null);
   const usedCombosRef = useRef(new Set(JSON.parse(localStorage.getItem('sl_used_combos') || '[]')));
   const [ffmpegBusy, setFfmpegBusy] = useState(false);
   const [ffmpegProgress, setFfmpegProgress] = useState(0);
@@ -165,6 +195,17 @@ export default function App() {
     loopRef.current = loop;
     loop.start();
     setYtMeta(generateMetadata(settings, videoNumber));
+
+    // Auto-resume hourly automation if enabled (persisted or triggered by scheduler URL).
+    try {
+      const wantsHourly = localStorage.getItem(HOURLY_FLAG_KEY) === '1'
+        || new URLSearchParams(window.location.search).get('autohourly') === '1';
+      if (wantsHourly) {
+        const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
+        const overdue = !last || Date.now() - last >= 55 * 60 * 1000;
+        setTimeout(() => { startAutoHourlyRef.current?.({ force: overdue }); }, 1200);
+      }
+    } catch {}
 
     // Keep retrying audio on interaction so autoplay blocking can't leave it silent.
     const unlock = () => { if (playingRef.current) ensureAudio(); };
@@ -437,8 +478,8 @@ export default function App() {
     setTimeout(() => startRecording(), 350);
   };
 
-  const startBatch = async () => {
-    const n = Math.max(1, Math.min(20, Number(batchCount) || 1));
+  const startBatch = async (countArg) => {
+    const n = Math.max(1, Math.min(24, Number(countArg ?? batchCount) || 1));
     const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
     const items = Array.from({ length: n }, (_, i) => ({
       seed: randomSeedString(),
@@ -455,7 +496,7 @@ export default function App() {
       scene: items[0].scene,
       palette: items[0].palette,
       resolution: 'shorts',
-      duration: Math.max(15, settingsRef.current.duration || 30),
+      duration: Math.min(60, Math.max(15, settingsRef.current.duration || 30)),
     };
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
@@ -463,6 +504,15 @@ export default function App() {
     initScene(nextSettings);
     setStatus(`Batch started: ${n} shorts.`);
     setTimeout(() => startRecording(), 400);
+  };
+
+  const startBulkUpload = () => {
+    const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
+    if (!clientId) { setError('Enter your YouTube OAuth Client ID first, then use Upload 24 Shorts.'); return; }
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (autoHourlyRef.current) stopAutoHourly();
+    setBatchCount(24);
+    startBatch(24);
   };
 
   const stopBatch = () => {
@@ -491,37 +541,57 @@ export default function App() {
     return { ...fallback, key: `${fallback.scene}|${fallback.palette}|${fallback.seed}` };
   };
 
-  const runHourlyJob = async () => {
+  const runHourlyJob = async ({ force = false } = {}) => {
     if (recorderRef.current?.isRecording() || batchRef.current.active) return;
+    // Cross-tab guard: avoid duplicate hourly runs when scheduler opens multiple tabs.
+    try {
+      const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
+      if (!force && Date.now() - last < 55 * 60 * 1000) {
+        setStatus('Hourly job skipped: another run happened recently.');
+        return;
+      }
+      localStorage.setItem('sl_hourly_last_run_at', String(Date.now()));
+    } catch {}
+    const runs = readHourlyRuns();
+    if (runs.count >= HOURLY_LIMIT) {
+      setStatus(`Hourly limit reached (${HOURLY_LIMIT}/${HOURLY_LIMIT} today). Resets tomorrow.`);
+      return;
+    }
+    const nextRuns = { date: runs.date, count: runs.count + 1 };
+    writeHourlyRuns(nextRuns);
+    setHourlyRuns(nextRuns.count);
     const combo = pickUniqueCombo();
     const next = {
       ...settingsRef.current,
       ...combo,
       resolution: 'shorts',
-      duration: Math.max(15, settingsRef.current.duration || 30),
+      duration: Math.min(60, Math.max(15, settingsRef.current.duration || 30)),
     };
     settingsRef.current = next;
     setSettings(next);
     applyResolution(next.resolution);
     initScene(next);
     hourlyJobRef.current.pendingUpload = true;
-    setStatus(`Hourly job: recording ${combo.scene} / ${combo.seed}`);
+    setStatus(`Hourly job ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.scene} / ${combo.seed}`);
     setTimeout(() => startRecording(), 400);
   };
 
   const stopAutoHourly = () => {
     if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
+    localStorage.removeItem(HOURLY_FLAG_KEY);
     setAutoHourly(false);
     setStatus('Auto hourly upload stopped.');
   };
 
-  const startAutoHourly = () => {
+  const startAutoHourly = ({ force = false } = {}) => {
     if (autoHourlyRef.current) return;
+    localStorage.setItem(HOURLY_FLAG_KEY, '1');
     setAutoHourly(true);
-    setStatus('Auto hourly upload started (1 video/hour, random unique combo).');
-    runHourlyJob();
+    setStatus(`Auto hourly upload enabled (1/hour, up to ${HOURLY_LIMIT}/day).`);
+    runHourlyJob({ force });
     autoHourlyRef.current = setInterval(() => { runHourlyJob(); }, 60 * 60 * 1000);
   };
+  startAutoHourlyRef.current = startAutoHourly;
 
   const downloadRecording = () => {
     if (!lastRecording) return;
@@ -608,7 +678,7 @@ export default function App() {
   const handleLogin = (e) => {
     e.preventDefault();
     if (loginEmail.trim().toLowerCase() === AUTH_EMAIL.toLowerCase() && loginPass === AUTH_PASS) {
-      sessionStorage.setItem('sl_authed', '1');
+      localStorage.setItem('sl_authed', '1');
       setAuthed(true);
       setLoginError('');
       // Create/resume the AudioContext inside the sign-in gesture so sound starts immediately.
@@ -619,7 +689,9 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    sessionStorage.removeItem('sl_authed');
+    localStorage.removeItem('sl_authed');
+    if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
+    setAutoHourly(false);
     setAuthed(false);
     setLoginPass('');
     audioRef.current?.close();
@@ -881,9 +953,11 @@ export default function App() {
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
-            <input type="number" min="1" max="20" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
-            {!batchRef.current.active ? <button className="btn" onClick={startBatch} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
+            <input type="number" min="1" max="24" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+            {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
+          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Upload 24 Shorts Now</button>
+          <div className="meta" style={{ marginBottom: 10 }}>Records 24 unique shorts (capped at 60s each) and uploads each one as public when OAuth is configured.</div>
           <div className="batch-list">
             {batchItems.map((it, i) => (
               <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.seed} <span>{it.status}</span></div>
@@ -891,10 +965,10 @@ export default function App() {
           </div>
           <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
             <div className="field"><label>Auto Hourly Upload</label></div>
-            <div className="meta" style={{ marginBottom: 8 }}>Creates 1 random unique short every hour and uploads it when YouTube OAuth is configured.</div>
+            <div className="meta" style={{ marginBottom: 8 }}>Runs daily: 1 random unique short per hour, up to {HOURLY_LIMIT}/day. State is saved, so it resumes after a browser restart. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
             <div className="row">
               {!autoHourly
-                ? <button className="btn" onClick={startAutoHourly} disabled={recording || batchRef.current.active}>Start Hourly Auto</button>
+                ? <button className="btn" onClick={() => startAutoHourly({ force: true })} disabled={recording || batchRef.current.active}>Start Hourly Auto</button>
                 : <button className="btn danger" onClick={stopAutoHourly}>Stop Hourly Auto</button>}
             </div>
           </div>
@@ -951,7 +1025,7 @@ export default function App() {
             <button className="btn primary" onClick={handleUpload} disabled={!lastRecording}>Upload to YouTube</button>
             <button className="btn" onClick={copyMetadata}>Copy Metadata</button>
           </div>
-          <div className="meta" style={{marginTop:8}}>Unverified API projects may upload as private until audited. See README for setup.</div>
+          <div className="meta" style={{marginTop:8}}>24 uploads/day needs about 38,400 API quota units. Default projects allow only ~6 uploads/day; request a quota increase for full automation. Unverified projects may upload as private until audited.</div>
           </div>
         </details>
       </aside>

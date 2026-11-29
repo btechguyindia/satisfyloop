@@ -1,6 +1,6 @@
 param(
   [string]$TaskName = "SatisfyLoopHourlyUpload",
-  [string]$Url = "http://localhost:5173",
+  [string]$Url = "https://btechguyindia.github.io/satisfyloop/?autohourly=1",
   [string]$Browser = ""
 )
 
@@ -14,7 +14,10 @@ if (-not $Browser) {
 
 $actionArgs = if ($Browser -like "*cmd.exe") { "/c start `"$Url`"" } else { "`"$Url`"" }
 $action = New-ScheduledTaskAction -Execute $Browser -Argument $actionArgs
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
+
+# Daily hourly repetition. Start 5 minutes from now, then repeat every hour.
+$start = (Get-Date).AddMinutes(5)
+$trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1)
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopOnIdleEnd -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "Open SatisfyLoop hourly for auto upload mode" -Force | Out-Null
-Write-Host "Registered task '$TaskName'. It opens $Url every hour. Keep SatisfyLoop auto-hourly mode enabled in the app."
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "Open SatisfyLoop hourly for unattended auto upload (1 short/hour, 24/day max)" -Force | Out-Null
+Write-Host "Registered task '$TaskName'. It opens $Url every hour; the app resumes its saved hourly job automatically."

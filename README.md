@@ -13,8 +13,12 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Auto thumbnail**: captures the most interesting frame during recording.
 - **Optional MP4 conversion**: in-browser `ffmpeg.wasm` (loaded on demand from CDN).
 - **YouTube upload**: OAuth 2.0 + YouTube Data API v3 resumable upload, with editable metadata templates.
-- **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports.
+- **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports, including one-click **Upload 24 Shorts Now**.
+- **Persistent hourly automation**: 1 unique short per hour, up to 24/day, saved in local storage and resumed after browser restarts. The included Windows task opens `?autohourly=1` every hour.
+- **OAuth token caching**: avoids repeated consent prompts until the token expires.
 - **Keyboard shortcuts**: `Space` pause/play, `R` record/stop, `N` new seed.
+
+> **Quota note:** each YouTube upload costs ~1,600 API units. 24 uploads/day needs ~38,400 units, while a default project allows only 10,000 (~6 uploads/day). Request a quota increase for full automation.
 
 ## Tech
 
@@ -57,6 +61,16 @@ npm run build
 ```bash
 npm run preview
 ```
+
+### Windows hourly task (optional)
+
+Run this once from PowerShell in the project folder to register a daily hourly task that opens the app with automation enabled:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\schedule-hourly.ps1
+```
+
+The task opens `https://btechguyindia.github.io/satisfyloop/?autohourly=1` every hour. Keep this app signed in (login is now remembered in local storage) and enter your YouTube OAuth Client ID once. The app saves its hourly state, catches up if a run was missed, and stops at 24 runs per day.
 
 ## Offline behavior
 

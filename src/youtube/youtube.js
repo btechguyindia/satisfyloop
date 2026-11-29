@@ -2,11 +2,13 @@
 // Requires an OAuth 2.0 Client ID (Web application) with YouTube Data API v3 enabled.
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
+const TOKEN_KEY = 'sl_yt_access_token';
+const TOKEN_EXPIRY_KEY = 'sl_yt_token_expiry';
 let gisLoaded = false;
 let gisLoading = null;
 let tokenClient = null;
-let accessToken = null;
-let tokenExpiry = 0;
+let accessToken = localStorage.getItem(TOKEN_KEY) || null;
+let tokenExpiry = Number(localStorage.getItem(TOKEN_EXPIRY_KEY) || 0);
 
 export function loadGis() {
   if (gisLoaded) return Promise.resolve();
@@ -33,7 +35,8 @@ export function loadGis() {
 export async function getAccessToken(clientId, scope = 'https://www.googleapis.com/auth/youtube.upload') {
   if (!clientId) throw new Error('Missing Google OAuth Client ID');
   await loadGis();
-  if (accessToken && Date.now() < tokenExpiry - 60_000) return accessToken;
+  if (accessToken && Date.now() < tokenExpiry - 5 * 60_000) return accessToken;
+  const hadToken = !!accessToken;
 
   return new Promise((resolve, reject) => {
     try {
@@ -47,10 +50,14 @@ export async function getAccessToken(clientId, scope = 'https://www.googleapis.c
           }
           accessToken = resp.access_token;
           tokenExpiry = Date.now() + (Number(resp.expires_in || 3600) * 1000);
+          try {
+            localStorage.setItem(TOKEN_KEY, accessToken);
+            localStorage.setItem(TOKEN_EXPIRY_KEY, String(tokenExpiry));
+          } catch {}
           resolve(accessToken);
         },
       });
-      tokenClient.requestAccessToken({ prompt: accessToken ? '' : 'consent' });
+      tokenClient.requestAccessToken({ prompt: hadToken ? '' : 'consent' });
     } catch (e) {
       reject(e);
     }
@@ -60,6 +67,10 @@ export async function getAccessToken(clientId, scope = 'https://www.googleapis.c
 export function clearToken() {
   accessToken = null;
   tokenExpiry = 0;
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {}
 }
 
 export async function uploadVideo({
