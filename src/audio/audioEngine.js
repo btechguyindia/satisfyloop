@@ -32,6 +32,7 @@ export class AudioEngine {
     this.eventSeed = 1000;
     this.memeBuffers = new Map();
     this.memeLoading = new Map();
+    this.activeMemeSources = [];
     this.lastMemeAt = 0;
     this.memeFiles = {
       faahhh: '/meme-sounds/faahhh.mp3',
@@ -201,10 +202,10 @@ export class AudioEngine {
     // If a meme sound is selected, use it for interactions instead of the normal note.
     if (this.settings.memeSound && this.settings.memeSound !== 'none') {
       const nowMs = performance.now();
-      const cooldown = 120; // ms, prevents overlap spam
+      const cooldown = 180; // ms, prevents overlap/flutter
       if (nowMs - this.lastMemeAt >= cooldown && vel > 0.08) {
         this.lastMemeAt = nowMs;
-        this.playMemeSound(this.settings.memeSound, Math.min(1, 0.45 + vel * 0.7));
+        this.playMemeSound(this.settings.memeSound, Math.min(0.85, 0.35 + vel * 0.45));
       }
       return;
     }
@@ -253,14 +254,34 @@ export class AudioEngine {
     const buf = this.memeBuffers.get(name);
     if (!buf || !this.ctx) return false;
     const t = Math.max(this.ctx.currentTime, when ?? this.ctx.currentTime);
+
+    // Prevent speaker flutter/clipping from too many overlapping loud samples.
+    this.activeMemeSources = this.activeMemeSources.filter(s => {
+      try { return s.playing; } catch { return false; }
+    });
+    while (this.activeMemeSources.length >= 2) {
+      const old = this.activeMemeSources.shift();
+      try { old.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.015); old.src.stop(this.ctx.currentTime + 0.06); } catch {}
+      try { old.playing = false; } catch {}
+    }
+
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const g = this.ctx.createGain();
-    const v = Math.max(0.05, Math.min(1.2, velocity));
-    g.gain.setValueAtTime(v, t);
+    const gainMul = { vineBoom: 0.45, airhorn: 0.35, bruh: 0.5, bonk: 0.55, sadTrombone: 0.55, faahhh: 0.5, meow: 0.55, bark: 0.55, popCat: 0.6 }[name] ?? 0.5;
+    const v = Math.max(0.03, Math.min(0.6, velocity * gainMul));
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v, t + 0.005);
+    const dur = Math.max(0.05, buf.duration);
+    const stopAt = t + dur;
+    g.gain.setValueAtTime(v, Math.max(t + 0.005, stopAt - 0.03));
+    g.gain.linearRampToValueAtTime(0.0001, stopAt);
     src.connect(g);
     g.connect(this._eventDest());
-    src.start(t);
+    const entry = { src, gain: g, playing: true };
+    src.onended = () => { entry.playing = false; };
+    this.activeMemeSources.push(entry);
+    try { src.start(t); src.stop(stopAt + 0.02); } catch { entry.playing = false; return false; }
     return true;
   }
 
