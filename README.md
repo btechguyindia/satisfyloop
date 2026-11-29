@@ -9,8 +9,11 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Procedural audio**: collision-triggered notes mapped to musical scales, synth instrument presets, ambient pad, ASMR clicks/whooshes, master compressor/limiter/reverb.
 - **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.
 - **Presets**: 1080p (16:9), 4K (16:9), 1080x1920 Shorts (9:16).
-- **Duration control**: 15s, 30s, 60s, 3 min, 10 min (and more in UI).
-- **Auto thumbnail**: captures the most interesting frame during recording.
+- **Duration control**: 20–30s recommended for Shorts (default 30s), plus longer options for landscape videos. Batch/hourly automation clamps Shorts to 20–30s.
+- **Auto thumbnail**: captures the most interesting frame during recording and exports a 1280×720 YouTube thumbnail.
+- **First-frame hooks**: on-canvas text hooks like “Wait for the ending…” are recorded into the first 1.8 seconds and used on thumbnails.
+- **Custom thumbnails**: choose a JPG/PNG, or let the app use the generated hook frame. `thumbnails.set` uploads it; queued retries handle Shorts that are still processing.
+- **Audio Library support**: download any free YouTube Audio Library track and mix it into the recording locally, or use the copyright-safe **Nostalgia Vibe** synth preset.
 - **Optional MP4 conversion**: in-browser `ffmpeg.wasm` (loaded on demand from CDN).
 - **YouTube upload**: OAuth 2.0 + YouTube Data API v3 resumable upload, with editable metadata templates.
 - **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports, including one-click **Upload 24 Shorts Now**.
@@ -129,6 +132,22 @@ Unverified Google API projects in testing mode may upload videos as **private** 
 
 If you don't want to configure API access, use **Download Video** + **Copy Metadata** and upload manually in YouTube Studio.
 
+### YouTube Audio Library music
+
+SatisfyLoop cannot download tracks from YouTube Audio Library for you (there is no public API for it), but you can use the **full library** safely:
+
+1. Open YouTube Studio → **Audio Library**.
+2. Download a free track you like (e.g. **Spring In My Step** for a nostalgic vibe).
+3. In SatisfyLoop → **Audio**, choose that file as the backing track and set its level.
+4. The track is decoded and mixed into the recording locally; nothing is uploaded to this app.
+5. The track name is added to the generated description. If you prefer, clear the track name field.
+
+For a synthesized alternative with no file download, click **Nostalgia Vibe (copyright-safe)**.
+
+### Custom thumbnails
+
+Auto thumbnails are generated as 1280×720 JPEGs with the first-frame hook. To override one, choose a JPG/PNG in the **YouTube Upload** panel. YouTube sometimes applies Shorts thumbnails only after processing finishes, so failed/early thumbnail uploads are queued and retried automatically while the app is open.
+
 ## Determinism
 
 - All simulation randomness uses a seeded PRNG (`seed` field).
@@ -147,6 +166,15 @@ If you don't want to configure API access, use **Download Video** + **Copy Metad
 8. **Water Ripple Chimes** — Droplets hit a pool surface; ripple intersections map to pentatonic notes.
 9. **Pendulum Paint** — Phase-aligned pendulums draw evolving symmetric trails with ambient pads.
 10. **Clockwork Escapement** — Precision gears and escapement ticks with mechanical ASMR and metallic tones.
+
+## Viral Ideas catalog
+
+The app includes a 290-entry viral idea catalog built from trend research (`scripts/viral-ideas-raw.txt`). Each idea stores the original title, channel, subscriber count, view multiplier, views, and age, plus a derived category and "heat" score.
+
+- Open **Viral Ideas** in the sidebar to search/filter by category and pick an idea, or leave it on **Auto** so every new video (manual, batch, or hourly) gets a fresh hot idea.
+- Titles, descriptions, and tags are rewritten into original hook-style titles (e.g. "Guess the Song Before the Last Ball Drops 🎵 #Shorts") instead of the generic `Scene #N - Palette Scale` format. No competitor title is copied verbatim.
+- Each idea also supplies a first-frame hook. Toggle it in **Viral Ideas**, or type a custom hook; blank uses the auto hook for that idea/seed.
+- To refresh the catalog after editing the raw research file: `node scripts/gen-viral-ideas.cjs`.
 
 ## Project structure
 
@@ -186,10 +214,17 @@ satisfyloop/
     youtube/
       youtube.js
       metadata.js
+    ideas/
+      viralIdeas.js
+      viralIdeasData.js
     utils/
       rng.js
       palettes.js
       scales.js
       presets.js
       color.js
+  scripts/
+    gen-viral-ideas.cjs
+    viral-ideas-raw.txt
+    schedule-hourly.ps1
 ```

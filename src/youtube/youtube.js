@@ -80,6 +80,7 @@ export async function uploadVideo({
   privacyStatus = 'private',
   madeForKids = false,
   categoryId = '24', // Entertainment
+  thumbnail = null,
   onProgress,
 }) {
   const token = await getAccessToken(clientId);
@@ -108,16 +109,79 @@ export async function uploadVideo({
 
   if (!initRes.ok) {
     const text = await initRes.text();
-    throw new Error(`YouTube init failed (${initRes.status}): ${text}`);
+    const err = new Error(`YouTube init failed (${initRes.status}): ${text}`);
+    err.status = initRes.status;
+    err.body = text;
+    err.reason = extractYoutubeReason(text);
+    throw err;
   }
   const uploadUrl = initRes.headers.get('Location');
   if (!uploadUrl) throw new Error('Missing resumable upload URL from YouTube');
 
   // Step 2: upload bytes (single shot; for very large files chunking could be added)
-  await uploadWithProgress(uploadUrl, token, file, onProgress);
+  const video = await uploadWithProgress(uploadUrl, token, file, onProgress);
 
-  // Step 3: finalize - the upload response contains video resource
-  // uploadWithProgress resolves with response JSON
+  // Step 3: try the custom thumbnail. Shorts sometimes need a retry after the
+  // video finishes processing, so callers also queue the thumbnail for later.
+  let thumbnailError = null;
+  if (thumbnail && video?.id) {
+    try {
+      await uploadThumbnail({ clientId, videoId: video.id, image: thumbnail });
+    } catch (e) {
+      thumbnailError = e?.message || String(e);
+    }
+  }
+  return Object.assign({}, video, {
+    thumbnailSet: !!thumbnail && !thumbnailError,
+    thumbnailError,
+  });
+}
+
+export async function uploadThumbnail({ clientId, videoId, image }) {
+  if (!clientId) throw new Error('Missing Google OAuth Client ID');
+  if (!videoId) throw new Error('Missing YouTube video ID');
+  if (!image) throw new Error('Missing thumbnail image');
+  const token = await getAccessToken(clientId);
+  const type = image.type || 'image/jpeg';
+  const res = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': type,
+      },
+      body: image,
+    }
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    const err = new Error(`Thumbnail upload failed (${res.status}): ${text}`);
+    err.status = res.status;
+    err.body = text;
+    err.reason = extractYoutubeReason(text);
+    throw err;
+  }
+  return res.json().catch(() => ({}));
+}
+
+export function hasCachedAccessToken() {
+  return !!accessToken && Date.now() < tokenExpiry - 5 * 60_000;
+}
+
+export function extractYoutubeReason(text = '') {
+  try {
+    const obj = typeof text === 'string' ? JSON.parse(text) : text;
+    return obj?.error?.errors?.[0]?.reason || obj?.error?.status || '';
+  } catch {
+    const m = String(text).match(/"reason"\s*:\s*"([^"]+)"/);
+    return m ? m[1] : '';
+  }
+}
+
+export function isUploadLimitExceeded(err) {
+  const reason = err?.reason || extractYoutubeReason(err?.body || err?.message || '');
+  return reason === 'uploadLimitExceeded';
 }
 
 async function uploadWithProgress(uploadUrl, token, file, onProgress) {
@@ -135,7 +199,11 @@ async function uploadWithProgress(uploadUrl, token, file, onProgress) {
         try { resolve(JSON.parse(xhr.responseText)); }
         catch { resolve({ raw: xhr.responseText }); }
       } else {
-        reject(new Error(`YouTube upload failed (${xhr.status}): ${xhr.responseText}`));
+        const err = new Error(`YouTube upload failed (${xhr.status}): ${xhr.responseText}`);
+        err.status = xhr.status;
+        err.body = xhr.responseText;
+        err.reason = extractYoutubeReason(xhr.responseText);
+        reject(err);
       }
     };
     xhr.onerror = () => reject(new Error('Network error during YouTube upload'));

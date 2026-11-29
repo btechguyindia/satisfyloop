@@ -84,7 +84,35 @@ export class Recorder {
   isRecording() { return this.state === 'recording'; }
 }
 
-export function downloadBlob(blob, filename) {
+export async function pickSaveDirectory() {
+  if (!window.showDirectoryPicker) throw new Error('Directory picker not supported in this browser. Use Chrome/Edge.');
+  return await window.showDirectoryPicker({ mode: 'readwrite' });
+}
+
+export async function saveBlob(blob, filename, dirHandle = null) {
+  // Dev/local server save (reliable in automated environments)
+  try {
+    const res = await fetch(`/__save?name=${encodeURIComponent(filename)}`, {
+      method: 'POST',
+      body: blob,
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { saved: true, method: 'local-server', filename, path: data.path };
+    }
+  } catch {}
+
+  if (dirHandle) {
+    try {
+      const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return { saved: true, method: 'dir', filename };
+    } catch (e) {
+      console.warn('Directory save failed, falling back to download', e);
+    }
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -92,8 +120,12 @@ export function downloadBlob(blob, filename) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return { saved: true, method: 'download', filename };
 }
+
+// Back-compat name used by existing imports
+export const downloadBlob = saveBlob;
 
 export function extForMime(mime) {
   if (!mime) return 'webm';

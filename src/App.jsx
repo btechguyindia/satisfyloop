@@ -2,16 +2,25 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { BASE_SCENES, TREND_SCENES, THREE_D_SCENES, getScene } from './scenes/index.js';
 import { PALETTES } from './utils/palettes.js';
 import { SCALES, ROOT_NOTES } from './utils/scales.js';
-import { RESOLUTIONS, DURATIONS, INSTRUMENTS, defaultSettings } from './utils/presets.js';
+import { RESOLUTIONS, DURATIONS, INSTRUMENTS, AUDIO_PRESETS, defaultSettings } from './utils/presets.js';
 import { MEME_SOUNDS } from './audio/instruments.js';
 import { createRng, randomSeedString } from './utils/rng.js';
 import { FixedLoop } from './engine/fixedTimestep.js';
 import { AudioEngine } from './audio/audioEngine.js';
-import { Recorder, downloadBlob, extForMime } from './recording/recorder.js';
-import { captureThumbnail, canvasToDataUrl, frameScore } from './recording/thumbnail.js';
+import { Recorder, saveBlob, pickSaveDirectory, extForMime } from './recording/recorder.js';
+import {
+  captureThumbnail,
+  canvasToDataUrl,
+  frameScore,
+  makeYouTubeThumbnailDataUrl,
+  dataUrlToBlob,
+  imageFileToThumbnailDataUrl,
+} from './recording/thumbnail.js';
+import { drawHookOverlay, captureHookFrameDataUrl } from './recording/overlay.js';
 import { convertToMp4 } from './recording/ffmpegExport.js';
 import { generateMetadata } from './youtube/metadata.js';
-import { uploadVideo } from './youtube/youtube.js';
+import { uploadVideo, uploadThumbnail, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
+import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, ideaHook } from './ideas/viralIdeas.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
@@ -36,6 +45,61 @@ const HOURLY_FLAG_KEY = 'sl_auto_hourly';
 const HOURLY_RUNS_KEY = 'sl_hourly_runs';
 const HOURLY_LIMIT = 24;
 const HOUR_MS = 60 * 60 * 1000;
+const BATCH_STATE_KEY = 'sl_batch_state';
+const BATCH_UPLOADS_KEY = 'sl_batch_uploads';
+
+function readBatchUploads() {
+  try { return JSON.parse(localStorage.getItem(BATCH_UPLOADS_KEY) || '{}'); }
+  catch { return {}; }
+}
+function saveBatchUpload(key, data) {
+  try {
+    const map = readBatchUploads();
+    map[key] = { ...(map[key] || {}), ...data, updatedAt: Date.now() };
+    localStorage.setItem(BATCH_UPLOADS_KEY, JSON.stringify(map));
+  } catch {}
+}
+function batchItemKey(item) {
+  return `${item.scene}|${item.palette}|${item.seed}`;
+}
+function saveBatchState(state) {
+  try { localStorage.setItem(BATCH_STATE_KEY, JSON.stringify(state)); }
+  catch {}
+}
+function readBatchState() {
+  try { return JSON.parse(localStorage.getItem(BATCH_STATE_KEY) || 'null'); }
+  catch { return null; }
+}
+function clearBatchState() {
+  try { localStorage.removeItem(BATCH_STATE_KEY); } catch {}
+}
+
+const SHORTS_MIN_DURATION = 20;
+const SHORTS_MAX_DURATION = 30;
+const HOOK_OVERLAY_MS = 1800;
+const THUMB_QUEUE_KEY = 'sl_yt_thumbnail_queue';
+
+function shortsDuration(value) {
+  const n = Number(value) || 30;
+  return Math.min(SHORTS_MAX_DURATION, Math.max(SHORTS_MIN_DURATION, n));
+}
+
+function readThumbQueue() {
+  try { return JSON.parse(localStorage.getItem(THUMB_QUEUE_KEY) || '{}'); }
+  catch { return {}; }
+}
+
+function writeThumbQueue(queue) {
+  try { localStorage.setItem(THUMB_QUEUE_KEY, JSON.stringify(queue)); }
+  catch {}
+}
+
+function queueThumbnail(videoId, dataUrl) {
+  if (!videoId || !dataUrl) return;
+  const queue = readThumbQueue();
+  queue[videoId] = { dataUrl, attempts: 0, updatedAt: Date.now() };
+  writeThumbQueue(queue);
+}
 
 function dayKey() {
   const d = new Date();
@@ -69,9 +133,11 @@ export default function App() {
   const recordTimerRef = useRef(null);
   const recordStartTimeRef = useRef(0);
   const bestThumbRef = useRef({ score: -1, dataUrl: null });
+  const hookOverlayRef = useRef({ text: '', startedAt: 0, durationMs: HOOK_OVERLAY_MS });
   const autoGenerateRef = useRef(false);
   const hourlyJobRef = useRef({ pendingUpload: false });
   const batchRef = useRef({ active: false, items: [], index: 0 });
+  const saveDirHandleRef = useRef(null);
 
   const [settings, setSettings] = useState(() => defaultSettings(randomSeedString()));
   const [playing, setPlaying] = useState(true);
@@ -81,6 +147,7 @@ export default function App() {
   const [status, setStatus] = useState('Ready. Audio is on (click anywhere if your browser blocks sound).');
   const [error, setError] = useState('');
   const [ytClientId, setYtClientId] = useState(() => localStorage.getItem('sl_yt_client_id') || '');
+  const [audioCredit, setAudioCredit] = useState(() => localStorage.getItem('sl_audio_credit') || '');
   const [ytPrivacy, setYtPrivacy] = useState('public');
   const [ytCategory, setYtCategory] = useState('24');
   const [ytKids, setYtKids] = useState(false);
@@ -102,11 +169,22 @@ export default function App() {
   });
   const autoHourlyRef = useRef(null);
   const startAutoHourlyRef = useRef(null);
+  const thumbQueueBusyRef = useRef(false);
+  const ytClientIdRef = useRef(ytClientId);
+  ytClientIdRef.current = ytClientId;
+  const audioCreditRef = useRef(audioCredit);
+  audioCreditRef.current = audioCredit;
   const usedCombosRef = useRef(new Set(JSON.parse(localStorage.getItem('sl_used_combos') || '[]')));
   const [ffmpegBusy, setFfmpegBusy] = useState(false);
   const [ffmpegProgress, setFfmpegProgress] = useState(0);
+  const [customThumb, setCustomThumb] = useState(null);
+  const [thumbStatus, setThumbStatus] = useState('');
+  const [backingTrack, setBackingTrack] = useState(null); // { name, duration }
   const [trendQuery, setTrendQuery] = useState('');
   const [trendFamily, setTrendFamily] = useState('All');
+  const [viralIdeaId, setViralIdeaId] = useState(() => localStorage.getItem('sl_viral_idea_id') || 'auto');
+  const [viralCategory, setViralCategory] = useState('All');
+  const [viralQuery, setViralQuery] = useState('');
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
   const [dimensionMode, setDimensionMode] = useState(() => localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d');
   const [soundOn, setSoundOn] = useState(true);
@@ -115,6 +193,10 @@ export default function App() {
   settingsRef.current = settings;
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const viralIdeaIdRef = useRef(viralIdeaId);
+  viralIdeaIdRef.current = viralIdeaId;
+  const viralCategoryRef = useRef(viralCategory);
+  viralCategoryRef.current = viralCategory;
 
   const ensureAudio = useCallback(async () => {
     if (!audioRef.current) audioRef.current = new AudioEngine();
@@ -159,6 +241,16 @@ export default function App() {
     if (!canvas || !scene) return;
     const ctx = canvas.getContext('2d');
     scene.render(ctx, canvas.width, canvas.height, alpha);
+    // Draw the viral hook into the recorded canvas itself for the first moments.
+    const hook = hookOverlayRef.current;
+    if (hook.text && recorderRef.current?.isRecording()) {
+      const elapsed = performance.now() - hook.startedAt;
+      if (elapsed >= 0 && elapsed < hook.durationMs) {
+        const p = elapsed / hook.durationMs;
+        const fade = p > 0.72 ? Math.max(0, 1 - (p - 0.72) / 0.28) : 1;
+        drawHookOverlay(ctx, canvas.width, canvas.height, hook.text, fade);
+      }
+    }
     // Track best thumbnail while recording
     if (recorderRef.current?.isRecording()) {
       const s = frameScore(ctx, canvas.width, canvas.height);
@@ -194,7 +286,7 @@ export default function App() {
     });
     loopRef.current = loop;
     loop.start();
-    setYtMeta(generateMetadata(settings, videoNumber));
+    setYtMeta(generateMetadata(settings, videoNumber, ideaForCurrent()));
 
     // Auto-resume hourly automation if enabled (persisted or triggered by scheduler URL).
     try {
@@ -240,10 +332,44 @@ export default function App() {
   }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.gravity, settings.count, settings.size, settings.speed, settings.scale, settings.root, settings.instrument, settings.bpm, settings.volume, settings.ambient, settings.asmr, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
 
   useEffect(() => {
-    setYtMeta(generateMetadata(settings, videoNumber));
-  }, [settings, videoNumber]);
+    setYtMeta(generateMetadata(settings, videoNumber, ideaForSettings(settings)));
+  }, [settings, videoNumber, viralIdeaId, viralCategory]);
 
   const updateSetting = (key, value) => setSettings(s => ({ ...s, [key]: value }));
+
+  // "Auto" mode picks a fresh hot idea from the selected category for every seed.
+  const ideaForSettings = (s) => resolveIdea(viralIdeaId, s.seed, viralCategory);
+  const ideaForCurrent = () => resolveIdea(viralIdeaIdRef.current, settingsRef.current.seed, viralCategoryRef.current);
+  const hookForSettings = (s) => {
+    if (s.hookEnabled === false) return '';
+    const idea = ideaForSettings(s);
+    return ideaHook(idea, {
+      ...s,
+      sceneName: getScene(s.scene).name,
+      paletteName: PALETTES[s.palette % PALETTES.length].name,
+      scaleName: SCALES[s.scale]?.name || s.scale,
+    });
+  };
+  const hookForSettingsRef = useRef(hookForSettings);
+  hookForSettingsRef.current = hookForSettings;
+  const withAudioCredit = (meta) => {
+    const credit = audioCreditRef.current.trim();
+    if (!credit) return meta;
+    return { ...meta, description: `${meta.description}\n\nMusic: ${credit} (YouTube Audio Library).` };
+  };
+
+  const selectViralIdea = (id) => {
+    const next = id === 'auto' ? 'auto' : (id || 'auto');
+    setViralIdeaId(next);
+    localStorage.setItem('sl_viral_idea_id', next);
+    setStatus(next === 'auto'
+      ? 'Viral ideas: auto (fresh idea for each video).'
+      : `Viral idea selected: ${VIRAL_IDEA_MAP[next]?.title || next}`);
+  };
+  const rollViralIdea = () => {
+    const idea = pickViralIdea(createRng(`roll|${Math.random()}|${Date.now()}`), viralCategory);
+    selectViralIdea(idea.id);
+  };
 
   const changeLayout = (mode) => {
     setLayoutMode(mode);
@@ -272,6 +398,44 @@ export default function App() {
       if (eng.ctx) eng.master?.gain.setTargetAtTime(next ? settingsRef.current.volume : 0, eng.ctx.currentTime, 0.05);
     }
     setStatus(next ? 'Sound on.' : 'Sound muted.');
+  };
+
+  const applyAudioPreset = (name) => {
+    const preset = AUDIO_PRESETS[name];
+    if (!preset) return;
+    setSettings(s => ({ ...s, ...preset }));
+    setStatus(`Audio preset applied: ${name}.`);
+  };
+
+  const handleBackingTrack = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await ensureAudio();
+      const duration = await audioRef.current.loadBackingTrack(file);
+      setBackingTrack({ name: file.name, duration });
+      setAudioCredit(file.name.replace(/\.[^.]+$/, ''));
+      localStorage.setItem('sl_audio_credit', file.name.replace(/\.[^.]+$/, ''));
+      setStatus(`Backing track loaded: ${file.name}. It will be mixed into recordings.`);
+    } catch (err) {
+      setError(`Could not load audio file: ${err?.message || err}`);
+    }
+    e.target.value = '';
+  };
+
+  const handleCustomThumb = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const hook = hookForSettingsRef.current(settingsRef.current);
+      const dataUrl = await imageFileToThumbnailDataUrl(file, hook);
+      const blob = await dataUrlToBlob(dataUrl);
+      setCustomThumb({ name: file.name, dataUrl, blob });
+      setThumbStatus(`Custom thumbnail ready: ${file.name}.`);
+    } catch (err) {
+      setError(`Could not load thumbnail: ${err?.message || err}`);
+    }
+    e.target.value = '';
   };
 
   const randomize = useCallback(() => {
@@ -320,23 +484,43 @@ export default function App() {
     if (!loopRef.current?.running) { loopRef.current?.start(); setPlaying(true); }
     const canvas = canvasRef.current;
     const audioStream = audioRef.current?.getRecordStream();
+    const hookText = hookForSettingsRef.current(settingsRef.current);
+    hookOverlayRef.current = { text: hookText, startedAt: performance.now(), durationMs: HOOK_OVERLAY_MS };
+    audioRef.current?.startBackingTrack?.({ loop: true });
     const rec = new Recorder({ canvas, audioStream, fps: 60 });
     recorderRef.current = rec;
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
 
     rec.onStop = async ({ blob, mimeType, durationMs }) => {
+      audioRef.current?.stopBackingTrack?.();
       setRecording(false);
       setRecordElapsed(0);
       const url = URL.createObjectURL(blob);
       let thumb = bestThumbRef.current.dataUrl;
       if (!thumb) thumb = canvasToDataUrl(canvas, 'image/jpeg', 0.9);
-      setLastRecording(prev => { if (prev?.url) URL.revokeObjectURL(prev.url); return { blob, mimeType, durationMs, url, thumbnail: thumb, name: fileBaseName(settingsRef.current) + '.' + extForMime(mimeType) }; });
+      let thumbYt = null;
+      try {
+        const hookFrame = captureHookFrameDataUrl(canvas, hookText);
+        thumbYt = await makeYouTubeThumbnailDataUrl(hookFrame, hookText);
+      } catch (e) {
+        try { thumbYt = await makeYouTubeThumbnailDataUrl(thumb, hookText); } catch { thumbYt = null; }
+      }
+      setLastRecording(prev => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return {
+          blob, mimeType, durationMs, url,
+          thumbnail: thumb,
+          thumbnailYt: thumbYt,
+          hook: hookText,
+          name: fileBaseName(settingsRef.current) + '.' + extForMime(mimeType),
+        };
+      });
       setStatus(`Recording complete (${(durationMs / 1000).toFixed(1)}s).`);
       setVideoNumber(n => { const next = n + 1; localStorage.setItem('sl_video_number', String(next)); return next; });
       // Auto-generate flow
       if (autoGenerateRef.current) {
         autoGenerateRef.current = false;
-        downloadBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType));
+        saveBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), saveDirHandleRef.current);
       }
       // Hourly auto-upload flow
       if (hourlyJobRef.current.pendingUpload) {
@@ -347,21 +531,32 @@ export default function App() {
             setYtStatus('Uploading hourly auto video...');
             setYtProgress(0);
             const file = new File([blob], fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), { type: mimeType || 'video/webm' });
-            const meta = generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')));
-            await uploadVideo({
+            const meta = withAudioCredit(generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')), ideaForCurrent()));
+            const thumbnail = thumbYt ? await dataUrlToBlob(thumbYt) : null;
+            const video = await uploadVideo({
               clientId,
               file,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
               categoryId: ytCategory,
+              thumbnail,
               onProgress: (p) => setYtProgress(p),
             });
-            setYtStatus('Hourly auto video uploaded.');
+            if (video?.id && thumbYt) queueThumbnail(video.id, thumbYt);
+            setYtStatus(`Hourly auto video uploaded${video?.id ? ` (${video.id})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
             setYtProgress(1);
           } catch (e) {
-            setError(`Hourly upload failed: ${e?.message || e}`);
-            setYtStatus('');
+            if (isUploadLimitExceeded(e)) {
+              setYtStatus('');
+              setError('YouTube channel daily upload limit reached. Hourly auto-upload stopped. Try again after the limit resets or verification is approved.');
+              if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
+              localStorage.removeItem(HOURLY_FLAG_KEY);
+              setAutoHourly(false);
+            } else {
+              setError(`Hourly upload failed: ${e?.message || e}`);
+              setYtStatus('');
+            }
           }
         } else {
           setStatus('Hourly job recorded. Set YouTube OAuth Client ID to auto-upload.');
@@ -371,40 +566,87 @@ export default function App() {
       if (batchRef.current.active) {
         const idx = batchRef.current.index;
         const items = [...batchRef.current.items];
-        if (items[idx]) { items[idx].status = 'done'; items[idx].file = fileBaseName(settingsRef.current) + '.' + extForMime(mimeType); }
+        const currentItem = items[idx];
+        const itemKey = currentItem ? batchItemKey(currentItem) : '';
+        const fileName = fileBaseName(settingsRef.current) + '.' + extForMime(mimeType);
+        if (currentItem) { currentItem.status = 'recorded'; currentItem.file = fileName; }
         batchRef.current.items = items;
-        setBatchItems(items);
-        downloadBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType));
+        setBatchItems([...items]);
+        saveBatchState({ active: true, index: idx, items });
+        saveBlob(blob, fileName, saveDirHandleRef.current);
 
         const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
-        if (clientId) {
+        let limitExceeded = false;
+        let uploadedVideoId = currentItem?.videoId || '';
+        if (clientId && !uploadedVideoId) {
           try {
             setYtStatus(`Uploading batch item ${idx + 1}/${items.length}...`);
             setYtProgress(0);
-            const file = new File([blob], fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), { type: mimeType || 'video/webm' });
-            const meta = generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')));
-            await uploadVideo({
+            const file = new File([blob], fileName, { type: mimeType || 'video/webm' });
+            const meta = withAudioCredit(generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')), ideaForCurrent()));
+            const thumbnail = thumbYt ? await dataUrlToBlob(thumbYt) : null;
+            const video = await uploadVideo({
               clientId,
               file,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
               categoryId: ytCategory,
+              thumbnail,
               onProgress: (p) => setYtProgress(p),
             });
-            setYtStatus(`Uploaded batch item ${idx + 1}/${items.length}.`);
+            if (video?.id && thumbYt) queueThumbnail(video.id, thumbYt);
+            uploadedVideoId = video?.id || '';
+            if (currentItem) {
+              currentItem.status = 'uploaded';
+              currentItem.videoId = uploadedVideoId;
+            }
+            if (itemKey) saveBatchUpload(itemKey, { status: 'uploaded', videoId: uploadedVideoId, file: fileName });
+            setYtStatus(`Uploaded batch item ${idx + 1}/${items.length}${uploadedVideoId ? ` (${uploadedVideoId})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
             setYtProgress(1);
           } catch (e) {
-            setError(`Batch upload failed at item ${idx + 1}: ${e?.message || e}`);
-            setYtStatus('');
+            if (isUploadLimitExceeded(e)) {
+              limitExceeded = true;
+              if (currentItem) currentItem.status = 'pending-upload';
+              if (itemKey) saveBatchUpload(itemKey, { status: 'pending-upload', file: fileName, error: 'uploadLimitExceeded' });
+              for (let j = idx + 1; j < items.length; j++) {
+                if (items[j].status === 'queued' || items[j].status === 'active') items[j].status = 'pending';
+              }
+              batchRef.current.active = false;
+              batchRef.current.items = items;
+              setBatchItems([...items]);
+              saveBatchState({ active: false, index: idx, items, stoppedReason: 'uploadLimitExceeded' });
+              setYtStatus('');
+              setError('YouTube channel daily upload limit reached. Batch stopped. Pending videos were saved and can be resumed after the limit resets/verification is approved.');
+            } else {
+              if (currentItem) currentItem.status = 'upload-failed';
+              if (itemKey) saveBatchUpload(itemKey, { status: 'upload-failed', file: fileName, error: e?.message || String(e) });
+              setError(`Batch upload failed at item ${idx + 1}: ${e?.message || e}`);
+              setYtStatus('');
+            }
           }
+        } else if (uploadedVideoId) {
+          if (currentItem) currentItem.status = 'uploaded';
+          setYtStatus(`Batch item ${idx + 1}/${items.length} already uploaded (${uploadedVideoId}).`);
         }
 
-        const nextIdx = idx + 1;
+        batchRef.current.items = items;
+        setBatchItems([...items]);
+        saveBatchState({ active: batchRef.current.active, index: idx, items, stoppedReason: batchRef.current.active ? undefined : 'stopped' });
+        if (!batchRef.current.active) return;
+
+        // Advance to next item that still needs work (skip already-uploaded).
+        let nextIdx = idx + 1;
+        while (nextIdx < items.length && items[nextIdx].videoId) {
+          items[nextIdx].status = 'uploaded';
+          nextIdx++;
+        }
         if (nextIdx < items.length) {
           batchRef.current.index = nextIdx;
           items[nextIdx].status = 'active';
+          batchRef.current.items = items;
           setBatchItems([...items]);
+          saveBatchState({ active: true, index: nextIdx, items });
           const nextItem = items[nextIdx];
           const nextSettings = {
             ...settingsRef.current,
@@ -417,9 +659,10 @@ export default function App() {
           setSettings(nextSettings);
           applyResolution(nextSettings.resolution);
           initScene(nextSettings);
-          setTimeout(() => { startRecording(); }, clientId ? 1200 : 400);
+          setTimeout(() => { if (batchRef.current.active) startRecording(); }, clientId ? 1200 : 400);
         } else {
           batchRef.current.active = false;
+          saveBatchState({ active: false, index: idx, items, stoppedReason: 'complete' });
           setStatus(clientId ? 'Batch complete (recorded + upload attempted).' : 'Batch complete.');
         }
       }
@@ -427,7 +670,13 @@ export default function App() {
     rec.onError = (e) => {
       setError(`Recording error: ${e?.message || e}`);
       setRecording(false);
-      batchRef.current.active = false;
+      if (batchRef.current.active) {
+        batchRef.current.active = false;
+        const items = (batchRef.current.items || []).map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
+        batchRef.current.items = items;
+        setBatchItems([...items]);
+        saveBatchState({ active: false, index: batchRef.current.index || 0, items, stoppedReason: 'recording-error' });
+      }
     };
 
     try {
@@ -468,6 +717,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePlay, handleRecordToggle, handleNewSeed]);
 
+  useEffect(() => {
+    const saved = readBatchState();
+    if (saved?.items?.length && !batchRef.current.active) setBatchItems(saved.items);
+  }, []);
+
   const handleAutoGenerate = async () => {
     autoGenerateRef.current = true;
     const next = randomize();
@@ -479,24 +733,48 @@ export default function App() {
   };
 
   const startBatch = async (countArg) => {
-    const n = Math.max(1, Math.min(24, Number(countArg ?? batchCount) || 1));
+    const n = Math.max(1, Math.min(50, Number(countArg ?? batchCount) || 1));
+    try {
+      if (!saveDirHandleRef.current && window.showDirectoryPicker) {
+        saveDirHandleRef.current = await pickSaveDirectory();
+      }
+    } catch {}
     const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
-    const items = Array.from({ length: n }, (_, i) => ({
-      seed: randomSeedString(),
-      scene: allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene,
-      palette: Math.floor(Math.random() * PALETTES.length),
-      status: i === 0 ? 'active' : 'queued',
-      file: '',
-    }));
-    batchRef.current = { active: true, items, index: 0 };
-    setBatchItems(items);
+    const uploads = readBatchUploads();
+    const items = Array.from({ length: n }, (_, i) => {
+      const seed = randomSeedString();
+      const scene = allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene;
+      const palette = Math.floor(Math.random() * PALETTES.length);
+      const key = `${scene}|${palette}|${seed}`;
+      const prev = uploads[key];
+      return {
+        seed, scene, palette,
+        status: i === 0 ? 'active' : 'queued',
+        file: prev?.file || '',
+        videoId: prev?.videoId || '',
+      };
+    });
+    // Skip any already-uploaded leading items
+    let startIdx = 0;
+    while (startIdx < items.length && items[startIdx].videoId) { items[startIdx].status = 'uploaded'; startIdx++; }
+    if (startIdx >= items.length) {
+      setBatchItems(items);
+      saveBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
+      setStatus('Batch complete: all items already uploaded.');
+      return;
+    }
+    items[startIdx].status = 'active';
+    for (let i = startIdx + 1; i < items.length; i++) if (!items[i].videoId) items[i].status = 'queued';
+    batchRef.current = { active: true, items, index: startIdx };
+    setBatchItems([...items]);
+    saveBatchState({ active: true, index: startIdx, items });
     const nextSettings = {
       ...settingsRef.current,
-      seed: items[0].seed,
-      scene: items[0].scene,
-      palette: items[0].palette,
+      seed: items[startIdx].seed,
+      scene: items[startIdx].scene,
+      palette: items[startIdx].palette,
       resolution: 'shorts',
-      duration: Math.min(60, Math.max(15, settingsRef.current.duration || 30)),
+      duration: shortsDuration(settingsRef.current.duration || 30),
     };
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
@@ -506,20 +784,73 @@ export default function App() {
     setTimeout(() => startRecording(), 400);
   };
 
-  const startBulkUpload = () => {
-    const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
-    if (!clientId) { setError('Enter your YouTube OAuth Client ID first, then use Upload 24 Shorts.'); return; }
+  const resumeBatch = () => {
+    const state = readBatchState();
+    if (!state?.items?.length) { setError('No saved batch to resume.'); return; }
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    const uploads = readBatchUploads();
+    const items = state.items.map(it => {
+      const prev = uploads[batchItemKey(it)] || {};
+      const videoId = it.videoId || prev.videoId || '';
+      return { ...it, videoId, file: it.file || prev.file || '', status: videoId ? 'uploaded' : (it.status === 'uploaded' ? 'pending' : it.status) };
+    });
+    let idx = Math.max(0, Math.min(state.index || 0, items.length - 1));
+    // find next not-uploaded
+    while (idx < items.length && items[idx].videoId) { items[idx].status = 'uploaded'; idx++; }
+    if (idx >= items.length) {
+      setBatchItems(items);
+      saveBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
+      setStatus('Batch already complete: all items uploaded.');
+      return;
+    }
+    items[idx].status = 'active';
+    for (let i = idx + 1; i < items.length; i++) if (!items[i].videoId && items[i].status !== 'pending') items[i].status = items[i].status === 'pending-upload' ? 'pending' : 'queued';
+    for (let i = idx + 1; i < items.length; i++) if (!items[i].videoId && (items[i].status === 'queued' || items[i].status === 'active')) items[i].status = 'queued';
+    items[idx].status = 'active';
+    batchRef.current = { active: true, items, index: idx };
+    setBatchItems([...items]);
+    saveBatchState({ active: true, index: idx, items });
+    const nextSettings = {
+      ...settingsRef.current,
+      seed: items[idx].seed,
+      scene: items[idx].scene || settingsRef.current.scene,
+      palette: items[idx].palette ?? settingsRef.current.palette,
+      resolution: 'shorts',
+      duration: shortsDuration(settingsRef.current.duration || 30),
+    };
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    applyResolution(nextSettings.resolution);
+    initScene(nextSettings);
+    setStatus(`Resuming batch at item ${idx + 1}/${items.length}.`);
+    setTimeout(() => startRecording(), 400);
+  };
+
+  const startBulkUpload = async () => {
     if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
     if (autoHourlyRef.current) stopAutoHourly();
-    setBatchCount(24);
-    startBatch(24);
+    try {
+      if (!saveDirHandleRef.current && window.showDirectoryPicker) {
+        saveDirHandleRef.current = await pickSaveDirectory();
+        setStatus('Save folder selected. Starting batch...');
+      }
+    } catch (e) {
+      // User cancelled or not supported - fall back to browser downloads
+      console.warn('No save folder selected', e);
+    }
+    setBatchCount(50);
+    startBatch(50);
   };
 
   const stopBatch = () => {
     batchRef.current.active = false;
-    setBatchItems(items => items.map(it => it.status === 'active' || it.status === 'queued' ? { ...it, status: 'stopped' } : it));
+    setBatchItems(items => {
+      const next = items.map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
+      saveBatchState({ active: false, index: batchRef.current.index || 0, items: next, stoppedReason: 'user' });
+      return next;
+    });
     if (recorderRef.current?.isRecording()) stopRecording();
-    setStatus('Batch stopped.');
+    setStatus('Batch stopped. Pending videos saved for resume.');
   };
 
   const pickUniqueCombo = () => {
@@ -565,7 +896,7 @@ export default function App() {
       ...settingsRef.current,
       ...combo,
       resolution: 'shorts',
-      duration: Math.min(60, Math.max(15, settingsRef.current.duration || 30)),
+      duration: shortsDuration(settingsRef.current.duration || 30),
     };
     settingsRef.current = next;
     setSettings(next);
@@ -593,15 +924,54 @@ export default function App() {
   };
   startAutoHourlyRef.current = startAutoHourly;
 
+  const flushThumbnailQueue = useCallback(async () => {
+    if (thumbQueueBusyRef.current || !hasCachedAccessToken()) return;
+    const clientId = ytClientIdRef.current || localStorage.getItem('sl_yt_client_id') || '';
+    if (!clientId) return;
+    const queue = readThumbQueue();
+    const ids = Object.keys(queue);
+    if (!ids.length) return;
+    thumbQueueBusyRef.current = true;
+    setThumbStatus(`Retrying ${ids.length} thumbnail${ids.length === 1 ? '' : 's'}...`);
+    for (const videoId of ids) {
+      const item = queue[videoId];
+      try {
+        const image = await dataUrlToBlob(item.dataUrl);
+        await uploadThumbnail({ clientId, videoId, image });
+        delete queue[videoId];
+        setThumbStatus(`Custom thumbnail set for ${videoId}.`);
+      } catch (e) {
+        const attempts = Number(item.attempts || 0) + 1;
+        queue[videoId] = {
+          ...item,
+          attempts,
+          lastError: e?.message || String(e),
+          updatedAt: Date.now(),
+        };
+        if (attempts >= 6) delete queue[videoId];
+      }
+    }
+    writeThumbQueue(queue);
+    thumbQueueBusyRef.current = false;
+    if (!Object.keys(queue).length) setThumbStatus('All queued thumbnails processed.');
+  }, []);
+
+  useEffect(() => {
+    const first = setTimeout(() => { flushThumbnailQueue(); }, 20_000);
+    const interval = setInterval(() => { flushThumbnailQueue(); }, 10 * 60_000);
+    return () => { clearTimeout(first); clearInterval(interval); };
+  }, [flushThumbnailQueue]);
+
   const downloadRecording = () => {
     if (!lastRecording) return;
-    downloadBlob(lastRecording.blob, lastRecording.name || 'satisfyloop.webm');
+    saveBlob(lastRecording.blob, lastRecording.name || 'satisfyloop.webm', saveDirHandleRef.current);
   };
 
   const downloadThumb = () => {
-    if (!lastRecording?.thumbnail) return;
+    const thumb = lastRecording?.thumbnailYt || lastRecording?.thumbnail;
+    if (!thumb) return;
     const a = document.createElement('a');
-    a.href = lastRecording.thumbnail;
+    a.href = thumb;
     a.download = (lastRecording.name || 'satisfyloop').replace(/\.[^.]+$/, '') + '-thumb.jpg';
     a.click();
   };
@@ -632,7 +1002,7 @@ export default function App() {
     setFfmpegBusy(true); setFfmpegProgress(0); setError('');
     try {
       const mp4 = await convertToMp4(lastRecording.blob, setFfmpegProgress);
-      downloadBlob(mp4, (lastRecording.name || 'satisfyloop.webm').replace(/\.[^.]+$/, '') + '.mp4');
+      saveBlob(mp4, (lastRecording.name || 'satisfyloop.webm').replace(/\.[^.]+$/, '') + '.mp4', saveDirHandleRef.current);
       setStatus('MP4 conversion complete.');
     } catch (e) {
       setError(`MP4 conversion failed: ${e.message || e}. You can still download the WebM.`);
@@ -652,16 +1022,23 @@ export default function App() {
     setError(''); setYtStatus('Uploading...'); setYtProgress(0);
     try {
       const file = new File([lastRecording.blob], lastRecording.name || 'satisfyloop.webm', { type: lastRecording.mimeType || 'video/webm' });
-      await uploadVideo({
+      let thumbDataUrl = customThumb?.dataUrl || lastRecording.thumbnailYt || null;
+      if (!thumbDataUrl && lastRecording.thumbnail) {
+        thumbDataUrl = await makeYouTubeThumbnailDataUrl(lastRecording.thumbnail, lastRecording.hook || ytMeta.hook || '');
+      }
+      const thumbnail = customThumb?.blob || (thumbDataUrl ? await dataUrlToBlob(thumbDataUrl) : null);
+      const video = await uploadVideo({
         clientId: ytClientId,
         file,
-        metadata: ytMeta,
+        metadata: withAudioCredit(ytMeta),
         privacyStatus: ytPrivacy,
         madeForKids: ytKids,
         categoryId: ytCategory,
+        thumbnail,
         onProgress: (p) => setYtProgress(p),
       });
-      setYtStatus('Upload complete! Check YouTube Studio.');
+      if (video?.id && thumbDataUrl) queueThumbnail(video.id, thumbDataUrl);
+      setYtStatus(`Upload complete! Check YouTube Studio.${video?.thumbnailError ? ' Thumbnail queued for retry.' : ''}`);
       setYtProgress(1);
     } catch (e) {
       setYtStatus('');
@@ -670,7 +1047,8 @@ export default function App() {
   };
 
   const copyMetadata = async () => {
-    const text = `Title: ${ytMeta.title}\n\nDescription:\n${ytMeta.description}\n\nTags: ${(ytMeta.tags || []).join(', ')}`;
+    const meta = withAudioCredit(ytMeta);
+    const text = `Title: ${meta.title}\n\nDescription:\n${meta.description}\n\nTags: ${(meta.tags || []).join(', ')}`;
     try { await navigator.clipboard.writeText(text); setStatus('Metadata copied to clipboard.'); }
     catch { setError('Could not copy metadata to clipboard.'); }
   };
@@ -729,6 +1107,14 @@ export default function App() {
     return matchQ && matchF;
   }).slice(0, 60);
 
+  const filteredViralIdeas = VIRAL_IDEAS.filter(i => {
+    const q = viralQuery.trim().toLowerCase();
+    const matchQ = !q || i.title.toLowerCase().includes(q) || i.channel.toLowerCase().includes(q);
+    const matchC = viralCategory === 'All' || i.category === viralCategory;
+    return matchQ && matchC;
+  }).sort((a, b) => b.heat - a.heat).slice(0, 60);
+  const activeIdea = viralIdeaId !== 'auto' ? VIRAL_IDEA_MAP[viralIdeaId] : null;
+
   return (
     <div className={`app ${layoutMode === 2 ? 'app--split' : ''} ${dimensionMode === '3d' ? 'app--3d' : ''}`}>
       <main className="preview-pane">
@@ -780,6 +1166,7 @@ export default function App() {
             <h3>Last Recording</h3>
             <div className="meta" style={{marginBottom:10}}>
               {lastRecording.name} · {(lastRecording.blob.size / 1024 / 1024).toFixed(2)} MB · {(lastRecording.durationMs/1000).toFixed(1)}s
+              {lastRecording.hook ? ` · Hook: ${lastRecording.hook}` : ''}
             </div>
             <div className="row" style={{marginBottom:10}}>
               <button className="btn primary" onClick={handleUpload} disabled={ffmpegBusy || recording}>Upload to YouTube</button>
@@ -795,7 +1182,7 @@ export default function App() {
             </div>
             {ytProgress !== null && <div className="progress" style={{marginTop:10}}><div style={{width:`${Math.round(ytProgress*100)}%`}} /></div>}
             {ytStatus && <div className="notice success" style={{marginTop:10}}>{ytStatus}</div>}
-            {lastRecording.thumbnail && <img src={lastRecording.thumbnail} alt="Recording thumbnail" style={{width:'100%',marginTop:10,borderRadius:8,border:'1px solid var(--line)'}} />}
+            {(lastRecording.thumbnailYt || lastRecording.thumbnail) && <img src={lastRecording.thumbnailYt || lastRecording.thumbnail} alt="Recording thumbnail" style={{width:'100%',marginTop:10,borderRadius:8,border:'1px solid var(--line)'}} />}
           </div>
         )}
       </main>
@@ -855,6 +1242,45 @@ export default function App() {
         </details>
 
         <details className="panel">
+          <summary><span className="panel-title">Viral Ideas <span className="badge">{VIRAL_IDEAS.length}</span></span></summary>
+          <div className="panel-body">
+          <div className="row" style={{marginBottom:10}}>
+            <button className={`btn ${viralIdeaId === 'auto' ? 'primary' : ''}`} onClick={() => selectViralIdea('auto')}>Auto (fresh each video)</button>
+            <button className="btn" onClick={rollViralIdea}>Surprise me</button>
+          </div>
+          <div className="field">
+            <label>Search ideas <strong>{filteredViralIdeas.length} shown</strong></label>
+            <input type="text" value={viralQuery} onChange={e => setViralQuery(e.target.value)} placeholder="marble, guess, 0% vs 100%, race..." aria-label="Search viral ideas" />
+          </div>
+          <div className="field">
+            <label>Category</label>
+            <select value={viralCategory} onChange={e => setViralCategory(e.target.value)}>
+              {VIRAL_CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </div>
+          <label className="checkbox"><input type="checkbox" checked={settings.hookEnabled !== false} onChange={e => updateSetting('hookEnabled', e.target.checked)} /> First-frame text hook</label>
+          <div className="field">
+            <label>Custom hook (blank = auto)</label>
+            <input type="text" value={settings.hookText || ''} onChange={e => updateSetting('hookText', e.target.value)} placeholder="Wait for the last drop…" maxLength={90} aria-label="First-frame hook" />
+          </div>
+          <div className="meta" style={{ marginBottom: 8 }}>
+            {activeIdea
+              ? `Using: ${activeIdea.title.replace(/#\S+/g, '').trim()} · ${activeIdea.views} views · ${activeIdea.multiplier}`
+              : 'Auto mode: each new video picks a hot idea from the selected category.'}
+          </div>
+          <div className="scene-grid" style={{ maxHeight: 260, overflowY: 'auto', paddingRight: 2 }}>
+            {filteredViralIdeas.map(idea => (
+              <button key={idea.id} className={`scene-card ${viralIdeaId === idea.id ? 'active' : ''}`} onClick={() => selectViralIdea(idea.id)} aria-pressed={viralIdeaId === idea.id}>
+                {idea.title.replace(/#\S+/g, '').trim()}
+                <small>{idea.categoryLabel} · {idea.views} views · {idea.multiplier} · heat {idea.heat}</small>
+              </button>
+            ))}
+          </div>
+          <div className="meta" style={{ marginTop: 8 }}>Sorted by estimated heat (views × multiplier × channel size). Titles are rewritten into original hook-style titles, not copied.</div>
+          </div>
+        </details>
+
+        <details className="panel">
           <summary><span className="panel-title">Palette</span></summary>
           <div className="panel-body">
           <div className="palette-grid">
@@ -885,6 +1311,7 @@ export default function App() {
         <details className="panel">
           <summary><span className="panel-title">Audio</span></summary>
           <div className="panel-body">
+          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={() => applyAudioPreset('nostalgia')}>Nostalgia Vibe (copyright-safe)</button>
           <div className="row">
             <div className="field">
               <label>Scale</label>
@@ -917,6 +1344,20 @@ export default function App() {
           <Slider label="Ambient" value={settings.ambient} min={0} max={1} step={0.01} onChange={v => updateSetting('ambient', v)} />
           <Slider label="ASMR" value={settings.asmr} min={0} max={1} step={0.01} onChange={v => updateSetting('asmr', v)} />
           <div className="field">
+            <label>YouTube Audio Library track (downloaded file)</label>
+            <input type="file" accept="audio/*" onChange={handleBackingTrack} aria-label="Backing track audio file" />
+            <div className="meta">
+              {backingTrack
+                ? `Loaded: ${backingTrack.name} (${Math.round(backingTrack.duration)}s). Mixed into recordings.`
+                : 'Download a free track from YouTube Audio Library, then choose it here. It is mixed locally — nothing is uploaded.'}
+            </div>
+          </div>
+          <Slider label="Track Level" value={settings.backingLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('backingLevel', v)} />
+          <div className="field">
+            <label>Track name for description (optional)</label>
+            <input type="text" value={audioCredit} onChange={e => { setAudioCredit(e.target.value); localStorage.setItem('sl_audio_credit', e.target.value); }} placeholder="Spring In My Step" aria-label="Audio credit" />
+          </div>
+          <div className="field">
             <label>Meme SFX (synthesized)</label>
             <select value={settings.memeSound} onChange={e => updateSetting('memeSound', e.target.value)}>
               {MEME_SOUNDS.map(s => <option key={s} value={s}>{s === 'none' ? 'None' : s}</option>)}
@@ -945,7 +1386,7 @@ export default function App() {
             </select>
           </div>
           <label className="checkbox"><input type="checkbox" checked={settings.seamlessLoop} onChange={e => updateSetting('seamlessLoop', e.target.checked)} /> Seamless loop (best for short durations)</label>
-          <div className="meta">Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code>. WebM/VP9+Opus preferred, with fallback.</div>
+          <div className="meta">For viral Shorts use <strong>20–30s</strong> (default 30s). Batch and hourly jobs automatically clamp duration to that range. Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code>.</div>
           </div>
         </details>
 
@@ -953,14 +1394,26 @@ export default function App() {
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
-            <input type="number" min="1" max="24" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+            <input type="number" min="1" max="50" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
             {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
-          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Upload 24 Shorts Now</button>
-          <div className="meta" style={{ marginBottom: 10 }}>Records 24 unique shorts (capped at 60s each) and uploads each one as public when OAuth is configured.</div>
+          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save 50 Shorts</button>
+          {(() => {
+            const saved = readBatchState();
+            const pending = saved?.items?.filter(it => !it.videoId && it.status !== 'uploaded').length || 0;
+            const uploaded = saved?.items?.filter(it => it.videoId || it.status === 'uploaded').length || 0;
+            if (!saved?.items?.length || batchRef.current.active) return null;
+            return (
+              <div className="notice" style={{ marginBottom: 10 }}>
+                <div style={{ marginBottom: 8 }}>Saved batch: {uploaded} uploaded, {pending} pending{saved.stoppedReason === 'uploadLimitExceeded' ? ' (stopped: YouTube daily upload limit reached)' : ''}.</div>
+                {pending > 0 && <button className="btn" onClick={resumeBatch} disabled={recording}>Resume Pending Batch</button>}
+              </div>
+            );
+          })()}
+          <div className="meta" style={{ marginBottom: 10 }}>Records up to 50 unique shorts (20–30s each) with viral hooks, custom thumbnails, and downloaded Audio Library tracks if loaded. If YouTube OAuth is configured it also uploads; on <code>uploadLimitExceeded</code> it saves pending items for resume.</div>
           <div className="batch-list">
             {batchItems.map((it, i) => (
-              <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.seed} <span>{it.status}</span></div>
+              <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.seed} <span>{it.status}{it.videoId ? ` · ${it.videoId}` : ''}</span></div>
             ))}
           </div>
           <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
@@ -998,6 +1451,24 @@ export default function App() {
           <div className="field"><label>Title</label><input type="text" value={ytMeta.title} onChange={e => setYtMeta(m => ({...m, title: e.target.value}))} /></div>
           <div className="field"><label>Description</label><textarea value={ytMeta.description} onChange={e => setYtMeta(m => ({...m, description: e.target.value}))} /></div>
           <div className="field"><label>Tags (comma separated)</label><input type="text" value={(ytMeta.tags||[]).join(', ')} onChange={e => setYtMeta(m => ({...m, tags: e.target.value.split(',').map(t=>t.trim()).filter(Boolean)}))} /></div>
+          <div className="field">
+            <label>Custom thumbnail (JPG/PNG, normalized to 1280×720)</label>
+            <input type="file" accept="image/jpeg,image/png" onChange={handleCustomThumb} aria-label="Custom thumbnail image" />
+            <div className="meta">{customThumb ? `Selected: ${customThumb.name}` : 'Auto uses the most interesting frame with the first-frame hook.'}</div>
+          </div>
+          {customThumb && (
+            <div className="row" style={{marginBottom:8,alignItems:'center'}}>
+              <img src={customThumb.dataUrl} alt="Custom thumbnail preview" style={{width:180,borderRadius:6,border:'1px solid var(--line)'}} />
+              <button className="btn" onClick={() => { setCustomThumb(null); setThumbStatus('Using auto thumbnail.'); }}>Use auto thumbnail</button>
+            </div>
+          )}
+          {thumbStatus && <div className="meta" style={{marginBottom:8}}>{thumbStatus}</div>}
+          {(() => {
+            const pending = Object.keys(readThumbQueue()).length;
+            if (!pending) return null;
+            return <button className="btn" style={{marginBottom:8}} onClick={flushThumbnailQueue}>Retry {pending} Thumbnail{pending === 1 ? '' : 's'}</button>;
+          })()}
+          <div className="meta" style={{marginBottom:8}}>YouTube Audio Library tracks stay copyright-safe: download a free track, choose it in the Audio panel, and it is mixed into the video locally. The track name is added to the description.</div>
           <div className="row">
             <div className="field">
               <label>Privacy</label>
@@ -1025,7 +1496,7 @@ export default function App() {
             <button className="btn primary" onClick={handleUpload} disabled={!lastRecording}>Upload to YouTube</button>
             <button className="btn" onClick={copyMetadata}>Copy Metadata</button>
           </div>
-          <div className="meta" style={{marginTop:8}}>24 uploads/day needs about 38,400 API quota units. Default projects allow only ~6 uploads/day; request a quota increase for full automation. Unverified projects may upload as private until audited.</div>
+          <div className="meta" style={{marginTop:8}}>Shorts may need a thumbnail retry after YouTube finishes processing. 24 uploads/day needs about 38,400 API quota units; default projects allow only ~6 uploads/day. Unverified projects may upload as private until audited.</div>
           </div>
         </details>
       </aside>

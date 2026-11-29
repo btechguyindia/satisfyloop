@@ -26,6 +26,7 @@ export class AudioEngine {
       asmr: 0.25,
       memeSound: 'none',
       memeLevel: 0.35,
+      backingLevel: 0.35,
     };
     this.enabled = true;
     this.started = false;
@@ -35,6 +36,9 @@ export class AudioEngine {
     this.activeMemeSources = [];
     this.lastMemeAt = 0;
     this.lastCollisionAt = 0;
+    this.backingBuffer = null;
+    this.backingSource = null;
+    this.backingGain = null;
     this.memeFiles = {
       faahhh: '/meme-sounds/faahhh.mp3',
       meow: '/meme-sounds/meow.mp3',
@@ -120,6 +124,7 @@ export class AudioEngine {
     if (this.master) this.master.gain.setTargetAtTime(this.enabled ? this.settings.volume : 0, now, 0.05);
     if (this.ambientGain) this.ambientGain.gain.setTargetAtTime(this.settings.ambient, now, 0.1);
     if (this.asmrGain) this.asmrGain.gain.setTargetAtTime(this.settings.asmr, now, 0.1);
+    if (this.backingGain) this.backingGain.gain.setTargetAtTime(this.settings.backingLevel ?? 0.35, now, 0.05);
     const ambientChanged =
       (next.bpm !== undefined && next.bpm !== prev.bpm) ||
       (next.root !== undefined && next.root !== prev.root) ||
@@ -294,6 +299,44 @@ export class AudioEngine {
     return true;
   }
 
+  async loadBackingTrack(file) {
+    if (!file) throw new Error('No audio file selected');
+    await this.ensureRunning();
+    const arr = await file.arrayBuffer();
+    const buf = await this.ctx.decodeAudioData(arr.slice(0));
+    this.stopBackingTrack();
+    this.backingBuffer = buf;
+    return buf.duration;
+  }
+
+  startBackingTrack({ loop = true, offset = 0 } = {}) {
+    if (!this.ctx || !this.backingBuffer) return false;
+    this.stopBackingTrack();
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.backingBuffer;
+    src.loop = loop;
+    const gain = this.ctx.createGain();
+    gain.gain.value = this.settings.backingLevel ?? 0.35;
+    src.connect(gain);
+    gain.connect(this.dryGain);
+    src.start(this.ctx.currentTime + 0.02, offset);
+    this.backingSource = src;
+    this.backingGain = gain;
+    return true;
+  }
+
+  stopBackingTrack() {
+    if (this.backingSource) {
+      try { this.backingSource.stop(); } catch {}
+      try { this.backingSource.disconnect(); } catch {}
+    }
+    if (this.backingGain) {
+      try { this.backingGain.disconnect(); } catch {}
+    }
+    this.backingSource = null;
+    this.backingGain = null;
+  }
+
   playMemeSound(name = this.settings.memeSound, velocity = 0.8) {
     if (!this.enabled || !name || name === 'none') return;
     if (!this.ctx) this._init();
@@ -340,6 +383,7 @@ export class AudioEngine {
   resume() { if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {}); }
 
   async close() {
+    this.stopBackingTrack();
     this._stopAmbient();
     if (this.ctx) {
       try { await this.ctx.close(); } catch {}

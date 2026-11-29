@@ -109,6 +109,32 @@ export function playNote(ctx, destination, preset, freq, velocity = 0.7, when = 
       });
       envParam(out.gain, now, 0.0001, 1, 0.02, 0.2, 0.9, 0.8, dur);
     },
+    nostalgia: () => {
+      // Warm, slightly detuned electric-piano/pluck hybrid: bright but soft,
+      // inspired by nostalgic upbeat pop without using any licensed audio.
+      const dur = 1.25;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(Math.min(9000, freq * 7), now);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(700, freq * 2.2), now + 0.55);
+      filter.connect(out);
+      [
+        { ratio: 1, type: 'triangle', gain: 0.52, decay: 0.3 },
+        { ratio: 1.005, type: 'sine', gain: 0.3, decay: 0.42 },
+        { ratio: 2, type: 'sine', gain: 0.14, decay: 0.22 },
+        { ratio: 3.01, type: 'sine', gain: 0.06, decay: 0.14 },
+      ].forEach((p, i) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = p.type;
+        osc.frequency.setValueAtTime(freq * p.ratio, now);
+        const gain = v * p.gain;
+        envParam(g.gain, now, 0.0001, gain, 0.004 + i * 0.002, p.decay, gain * 0.18, 0.75, dur * 0.45);
+        osc.connect(g); g.connect(filter);
+        osc.start(now); osc.stop(now + dur + 0.9);
+      });
+      envParam(out.gain, now, 0.0001, 1, 0.002, 0.12, 0.88, 0.75, dur);
+    },
     sparkle: () => {
       const dur = 0.9;
       [1, 2.02, 3.01, 4.98, 6.03].forEach((ratio, i) => {
