@@ -8,6 +8,7 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Deterministic seeds**: same seed + settings = same simulation.
 - **Procedural audio**: collision-triggered notes mapped to musical scales, synth instrument presets, ambient pad, ASMR clicks/whooshes, master compressor/limiter/reverb.
 - **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.
+- **Responsive UI**: phone/tablet-friendly single-column layout, touch-sized controls, safe-area padding, and no horizontal overflow.
 - **Presets**: 1080p (16:9), 4K (16:9), 1080x1920 Shorts (9:16).
 - **Duration control**: 20–30s recommended for Shorts (default 30s), plus longer options for landscape videos. Batch/hourly automation clamps Shorts to 20–30s.
 - **Auto thumbnail**: captures the most interesting frame during recording and exports a 1280×720 YouTube thumbnail.
