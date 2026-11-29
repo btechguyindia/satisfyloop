@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { BASE_SCENES, TREND_SCENES, THREE_D_SCENES, getScene } from './scenes/index.js';
+import { BASE_SCENES, TREND_SCENES, THREE_D_SCENES, VIRAL_SCENES, getScene } from './scenes/index.js';
 import { PALETTES } from './utils/palettes.js';
 import { SCALES, ROOT_NOTES } from './utils/scales.js';
 import { RESOLUTIONS, DURATIONS, INSTRUMENTS, AUDIO_PRESETS, defaultSettings } from './utils/presets.js';
+import { FREQUENCIES, FREQUENCY_CATEGORIES } from './utils/frequencies.js';
 import { MEME_SOUNDS } from './audio/instruments.js';
 import { createRng, randomSeedString } from './utils/rng.js';
 import { FixedLoop } from './engine/fixedTimestep.js';
@@ -19,12 +20,14 @@ import {
 import { drawHookOverlay, captureHookFrameDataUrl } from './recording/overlay.js';
 import { convertToMp4 } from './recording/ffmpegExport.js';
 import { generateMetadata } from './youtube/metadata.js';
-import { uploadVideo, uploadThumbnail, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
-import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, ideaHook } from './ideas/viralIdeas.js';
+import { uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
+import { RETITLE_PACK } from './youtube/retitlePackData.js';
+import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
 const THREE_D_SCENE_OPTIONS = THREE_D_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
+const VIRAL_SCENE_OPTIONS = VIRAL_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -82,6 +85,51 @@ const THUMB_QUEUE_KEY = 'sl_yt_thumbnail_queue';
 function shortsDuration(value) {
   const n = Number(value) || 30;
   return Math.min(SHORTS_MAX_DURATION, Math.max(SHORTS_MIN_DURATION, n));
+}
+
+function getActiveFrequency(settings, startedAtMs = 0) {
+  const list = FREQUENCIES.length ? FREQUENCIES : [{ hz: 432, label: '432 Hz', benefit: 'commonly associated with calm and natural harmony', category: 'Solfeggio/Sacred' }];
+  let idx = Math.max(0, Math.min(list.length - 1, Number(settings.frequencyIndex) || 0));
+  if (settings.frequencyAutoCycle) {
+    const sec = Math.max(3, Number(settings.frequencyCycleSec) || 15);
+    const t = startedAtMs ? (performance.now() - startedAtMs) / 1000 : performance.now() / 1000;
+    idx = (idx + Math.floor(t / sec)) % list.length;
+  }
+  return { ...list[idx], index: idx, total: list.length };
+}
+
+function drawFrequencyOverlay(ctx, w, h, freq, alpha = 1) {
+  if (!freq) return;
+  const pad = Math.max(12, Math.round(w * 0.018));
+  const boxW = Math.min(w - pad * 2, Math.round(w * 0.42));
+  const boxH = Math.max(64, Math.round(h * 0.11));
+  const x = pad;
+  const y = h - boxH - pad;
+  ctx.save();
+  ctx.globalAlpha = 0.88 * alpha;
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, boxW, boxH, 12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 ${Math.max(14, Math.round(w * 0.018))}px system-ui, sans-serif`;
+  ctx.fillText(`${freq.hz} Hz • ${freq.label}`, x + 14, y + 28);
+  ctx.fillStyle = 'rgba(255,255,255,0.86)';
+  ctx.font = `500 ${Math.max(12, Math.round(w * 0.013))}px system-ui, sans-serif`;
+  const benefit = String(freq.benefit || '');
+  ctx.fillText(benefit.length > 64 ? benefit.slice(0, 61) + '…' : benefit, x + 14, y + 50, boxW - 28);
+  // small pulse
+  const t = performance.now() / 1000;
+  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.5, Math.min(8, (Number(freq.hz) || 2) / 60)));
+  ctx.fillStyle = `rgba(120, 220, 255, ${0.35 + pulse * 0.45})`;
+  ctx.beginPath();
+  ctx.arc(x + boxW - 22, y + 28, 6 + pulse * 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function readThumbQueue() {
@@ -158,6 +206,8 @@ export default function App() {
   const [ytMeta, setYtMeta] = useState(() => generateMetadata(defaultSettings('seed'), Number(localStorage.getItem('sl_video_number') || '1')));
   const [ytProgress, setYtProgress] = useState(null);
   const [ytStatus, setYtStatus] = useState('');
+  const [retitleBusy, setRetitleBusy] = useState(false);
+  const [retitleStatus, setRetitleStatus] = useState('');
   const [batchCount, setBatchCount] = useState(24);
   const [hourlyRuns, setHourlyRuns] = useState(() => readHourlyRuns().count);
   const [batchItems, setBatchItems] = useState([]);
@@ -181,10 +231,13 @@ export default function App() {
   const [thumbStatus, setThumbStatus] = useState('');
   const [backingTrack, setBackingTrack] = useState(null); // { name, duration }
   const [trendQuery, setTrendQuery] = useState('');
+  const [freqQuery, setFreqQuery] = useState('');
+  const [freqCategory, setFreqCategory] = useState('All');
   const [trendFamily, setTrendFamily] = useState('All');
   const [viralIdeaId, setViralIdeaId] = useState(() => localStorage.getItem('sl_viral_idea_id') || 'auto');
   const [viralCategory, setViralCategory] = useState('All');
   const [viralQuery, setViralQuery] = useState('');
+  const [matchSceneToIdea, setMatchSceneToIdea] = useState(() => localStorage.getItem('sl_match_scene_idea') !== '0');
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
   const [dimensionMode, setDimensionMode] = useState(() => localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d');
   const [soundOn, setSoundOn] = useState(true);
@@ -197,6 +250,10 @@ export default function App() {
   viralIdeaIdRef.current = viralIdeaId;
   const viralCategoryRef = useRef(viralCategory);
   viralCategoryRef.current = viralCategory;
+  const matchSceneRef = useRef(matchSceneToIdea);
+  matchSceneRef.current = matchSceneToIdea;
+  const dimensionModeRef = useRef(dimensionMode);
+  dimensionModeRef.current = dimensionMode;
 
   const ensureAudio = useCallback(async () => {
     if (!audioRef.current) audioRef.current = new AudioEngine();
@@ -250,6 +307,12 @@ export default function App() {
         const fade = p > 0.72 ? Math.max(0, 1 - (p - 0.72) / 0.28) : 1;
         drawHookOverlay(ctx, canvas.width, canvas.height, hook.text, fade);
       }
+    }
+    // Frequency overlay (recorded into video)
+    const sRef = settingsRef.current;
+    if (sRef?.frequencyEnabled && sRef?.frequencyOverlay) {
+      const freq = getActiveFrequency(sRef, recordStartTimeRef.current || 0);
+      drawFrequencyOverlay(ctx, canvas.width, canvas.height, freq, 1);
     }
     // Track best thumbnail while recording
     if (recorderRef.current?.isRecording()) {
@@ -371,6 +434,22 @@ export default function App() {
     selectViralIdea(idea.id);
   };
 
+  // Keep the animation in sync with the chosen viral format (soft body, race, etc).
+  useEffect(() => {
+    if (!authed || !matchSceneRef.current) return;
+    const s = settingsRef.current;
+    const idea = resolveIdea(viralIdeaIdRef.current, s.seed, viralCategoryRef.current);
+    const sceneId = sceneForIdea(idea, s.seed);
+    if (sceneId && sceneId !== s.scene) {
+      setSettings(prev => ({ ...prev, scene: sceneId }));
+      if (dimensionModeRef.current === '3d') {
+        setDimensionMode('2d');
+        localStorage.setItem('sl_dimension_mode', '2d');
+      }
+      setStatus(`Scene matched to viral idea: ${getScene(sceneId).name}`);
+    }
+  }, [authed, viralIdeaId, viralCategory, settings.seed]);
+
   const changeLayout = (mode) => {
     setLayoutMode(mode);
     localStorage.setItem('sl_layout_mode', String(mode));
@@ -380,7 +459,7 @@ export default function App() {
     if (mode === dimensionMode) return;
     setDimensionMode(mode);
     localStorage.setItem('sl_dimension_mode', mode);
-    const ids = mode === '3d' ? THREE_D_SCENE_OPTIONS : BASE_SCENE_OPTIONS;
+    const ids = mode === '3d' ? THREE_D_SCENE_OPTIONS : [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS];
     if (!ids.some(s => s.id === settingsRef.current.scene)) {
       updateSetting('scene', ids[0].id);
       setStatus(mode === '3d' ? '3D mode: pick an animated scene below.' : '2D mode: pick a scene below.');
@@ -440,7 +519,7 @@ export default function App() {
 
   const randomize = useCallback(() => {
     const rng = createRng(randomSeedString());
-    const allSceneIds = [...BASE_SCENE_OPTIONS.map(s => s.id), ...THREE_D_SCENE_OPTIONS.map(s => s.id), ...TREND_SCENE_OPTIONS.map(s => s.id)];
+    const allSceneIds = [...BASE_SCENE_OPTIONS.map(s => s.id), ...VIRAL_SCENE_OPTIONS.map(s => s.id), ...THREE_D_SCENE_OPTIONS.map(s => s.id), ...TREND_SCENE_OPTIONS.map(s => s.id)];
     const scene = rng.pick(allSceneIds);
     const palette = Math.floor(rng() * PALETTES.length);
     const scale = rng.pick(Object.keys(SCALES));
@@ -739,7 +818,7 @@ export default function App() {
         saveDirHandleRef.current = await pickSaveDirectory();
       }
     } catch {}
-    const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
+    const allSceneIds = [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
     const uploads = readBatchUploads();
     const items = Array.from({ length: n }, (_, i) => {
       const seed = randomSeedString();
@@ -854,7 +933,7 @@ export default function App() {
   };
 
   const pickUniqueCombo = () => {
-    const allSceneIds = [...BASE_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
+    const allSceneIds = [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
     for (let i = 0; i < 200; i++) {
       const scene = allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene;
       const palette = Math.floor(Math.random() * PALETTES.length);
@@ -1046,6 +1125,40 @@ export default function App() {
     }
   };
 
+  const applyRetitlePack = async () => {
+    if (!ytClientId) { setError('Enter a Google OAuth Client ID in the YouTube panel.'); return; }
+    setError(''); setRetitleStatus('Connecting to YouTube…'); setRetitleBusy(true);
+    try {
+      const videos = await listMyVideos(ytClientId, 50);
+      if (!videos.length) throw new Error('No uploaded videos found on this account.');
+      const targets = videos
+        .slice()
+        .sort((a, b) => new Date(a.snippet?.publishedAt || 0) - new Date(b.snippet?.publishedAt || 0))
+        .slice(0, RETITLE_PACK.length);
+      const preview = targets.map((v, i) => `${i + 1}. ${v.snippet?.title || '(untitled)'} → ${RETITLE_PACK[i].title}`).join('\n');
+      const ok = window.confirm(
+        `Retitle ${targets.length} uploads (oldest first)? This permanently changes titles, descriptions, and tags on YouTube.\n\n${preview}`
+      );
+      if (!ok) { setRetitleStatus('Cancelled.'); setRetitleBusy(false); return; }
+
+      for (let i = 0; i < targets.length; i++) {
+        const row = RETITLE_PACK[i];
+        setRetitleStatus(`Updating ${i + 1}/${targets.length}: ${row.title}`);
+        await updateVideoMetadata(ytClientId, targets[i].id, {
+          title: row.title,
+          description: row.description,
+          tags: String(row.tags || '').split(',').map(t => t.trim()).filter(Boolean),
+        });
+      }
+      setRetitleStatus(`Done — ${targets.length} videos retitled.`);
+    } catch (e) {
+      setRetitleStatus('');
+      setError(`Retitle failed: ${e.message || e}`);
+    } finally {
+      setRetitleBusy(false);
+    }
+  };
+
   const copyMetadata = async () => {
     const meta = withAudioCredit(ytMeta);
     const text = `Title: ${meta.title}\n\nDescription:\n${meta.description}\n\nTags: ${(meta.tags || []).join(', ')}`;
@@ -1106,6 +1219,19 @@ export default function App() {
     const matchF = trendFamily === 'All' || t.family === trendFamily;
     return matchQ && matchF;
   }).slice(0, 60);
+
+  const freqCategories = ['All', ...FREQUENCY_CATEGORIES];
+  const filteredFrequencies = (() => {
+    const q = freqQuery.trim().toLowerCase();
+    const out = FREQUENCIES.filter(f => {
+      const matchQ = !q || String(f.hz).includes(q) || f.label.toLowerCase().includes(q) || (f.benefit || '').toLowerCase().includes(q);
+      const matchC = freqCategory === 'All' || f.category === freqCategory;
+      return matchQ && matchC;
+    }).slice(0, 120);
+    const sel = Number(settings.frequencyIndex) || 0;
+    if (FREQUENCIES[sel] && !out.includes(FREQUENCIES[sel])) out.unshift(FREQUENCIES[sel]);
+    return out;
+  })();
 
   const filteredViralIdeas = VIRAL_IDEAS.filter(i => {
     const q = viralQuery.trim().toLowerCase();
@@ -1202,6 +1328,21 @@ export default function App() {
           </div>
         </details>
 
+        <details className="panel">
+          <summary><span className="panel-title">Viral Scenes <span className="badge">{VIRAL_SCENE_OPTIONS.length}</span></span></summary>
+          <div className="panel-body">
+          <div className="scene-grid">
+            {VIRAL_SCENE_OPTIONS.map(s => (
+              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+                {s.name}
+                <small>{s.description}</small>
+              </button>
+            ))}
+          </div>
+          <div className="meta" style={{ marginTop: 8 }}>Built to match viral formats: soft body, multiplying balls, synced metronomes, marble music, races, guess-the-song, endless drops, and xylophone notes.</div>
+          </div>
+        </details>
+
         <details className="panel panel--3d">
           <summary><span className="panel-title">3D Motion <span className="badge">NEW</span></span></summary>
           <div className="panel-body">
@@ -1258,6 +1399,23 @@ export default function App() {
               {VIRAL_CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </div>
+          <label className="checkbox"><input type="checkbox" checked={matchSceneToIdea} onChange={e => {
+            const v = e.target.checked;
+            setMatchSceneToIdea(v);
+            localStorage.setItem('sl_match_scene_idea', v ? '1' : '0');
+            if (v) {
+              const s = settingsRef.current;
+              const idea = resolveIdea(viralIdeaIdRef.current, s.seed, viralCategoryRef.current);
+              const sceneId = sceneForIdea(idea, s.seed);
+              if (sceneId) {
+                setSettings(prev => ({ ...prev, scene: sceneId }));
+                if (dimensionModeRef.current === '3d') {
+                  setDimensionMode('2d');
+                  localStorage.setItem('sl_dimension_mode', '2d');
+                }
+              }
+            }
+          }} /> Match animation to idea format</label>
           <label className="checkbox"><input type="checkbox" checked={settings.hookEnabled !== false} onChange={e => updateSetting('hookEnabled', e.target.checked)} /> First-frame text hook</label>
           <div className="field">
             <label>Custom hook (blank = auto)</label>
@@ -1365,6 +1523,42 @@ export default function App() {
           </div>
           <Slider label="Meme Level" value={settings.memeLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('memeLevel', v)} />
           <button className="btn" onClick={async () => { await ensureAudio(); const name = settings.memeSound; if (name !== 'none') await audioRef.current?.loadMeme?.(name === 'meowMeow' ? 'meow' : name); audioRef.current?.playMemeSound(name, 0.9); setStatus(name === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${name}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
+
+          <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.08)', margin: '14px 0' }} />
+          <div className="field">
+            <label>Frequency Overlay <strong>{FREQUENCIES.length} available</strong></label>
+            <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyEnabled} onChange={e => updateSetting('frequencyEnabled', e.target.checked)} /> Enable frequency overlay</label>
+          </div>
+          <div className="row">
+            <div className="field">
+              <label>Category</label>
+              <select value={freqCategory} onChange={e => setFreqCategory(e.target.value)}>
+                {freqCategories.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label>Search</label>
+              <input type="text" value={freqQuery} onChange={e => setFreqQuery(e.target.value)} placeholder="432, solfeggio, calm..." aria-label="Search frequencies" />
+            </div>
+          </div>
+          <div className="field">
+            <label>Frequency <strong>{filteredFrequencies.length} shown</strong></label>
+            <select value={String(settings.frequencyIndex ?? 0)} onChange={e => updateSetting('frequencyIndex', Number(e.target.value))}>
+              {filteredFrequencies.map((f) => {
+                const idx = FREQUENCIES.indexOf(f);
+                return <option key={`${f.label}-${f.hz}-${idx}`} value={idx}>{f.hz} Hz — {f.label}</option>;
+              })}
+            </select>
+          </div>
+          <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyAutoCycle} onChange={e => updateSetting('frequencyAutoCycle', e.target.checked)} /> Auto-cycle frequencies during recording</label>
+          <div className="field">
+            <label>Cycle every (seconds)</label>
+            <input type="number" min="3" max="120" value={settings.frequencyCycleSec ?? 15} onChange={e => updateSetting('frequencyCycleSec', Math.max(3, Math.min(120, Number(e.target.value) || 15)))} />
+          </div>
+          <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyOverlay} onChange={e => updateSetting('frequencyOverlay', e.target.checked)} /> Show overlay on recorded video</label>
+          <div className="meta">
+            {(() => { const f = FREQUENCIES[Math.max(0, Math.min(FREQUENCIES.length-1, Number(settings.frequencyIndex)||0))]; return f ? `Selected: ${f.hz} Hz — ${f.label}. Benefit: ${f.benefit}.` : 'Select a frequency.'; })()}
+          </div>
           </div>
         </details>
 
@@ -1492,6 +1686,11 @@ export default function App() {
           {!ytKids && <div className="meta" style={{marginBottom:8}}>Set as "Not made for kids" when unchecked.</div>}
           {ytProgress !== null && <div className="progress" style={{marginBottom:8}}><div style={{width:`${Math.round(ytProgress*100)}%`}} /></div>}
           {ytStatus && <div className="notice success" style={{marginBottom:8}}>{ytStatus}</div>}
+          <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+            <div className="meta" style={{ marginBottom: 8 }}>Retitle the first {RETITLE_PACK.length} uploads with the generated hook-first pack. This asks for the broader YouTube manage scope once; uploading still works afterwards.</div>
+            {retitleStatus && <div className="notice success" style={{marginBottom:8}}>{retitleStatus}</div>}
+            <button className="btn" onClick={applyRetitlePack} disabled={retitleBusy || !ytClientId}>{retitleBusy ? 'Retitling…' : `Retitle First ${RETITLE_PACK.length} Uploads`}</button>
+          </div>
           <div className="row">
             <button className="btn primary" onClick={handleUpload} disabled={!lastRecording}>Upload to YouTube</button>
             <button className="btn" onClick={copyMetadata}>Copy Metadata</button>

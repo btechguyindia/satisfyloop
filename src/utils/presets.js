@@ -56,5 +56,10 @@ export function defaultSettings(seed) {
     autoRecord: false,
     hookEnabled: true,
     hookText: '',
+    frequencyEnabled: true,
+    frequencyIndex: 9,
+    frequencyAutoCycle: true,
+    frequencyCycleSec: 15,
+    frequencyOverlay: true,
   };
 }
