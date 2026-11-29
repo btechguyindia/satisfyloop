@@ -34,6 +34,7 @@ export class AudioEngine {
     this.memeLoading = new Map();
     this.activeMemeSources = [];
     this.lastMemeAt = 0;
+    this.lastCollisionAt = 0;
     this.memeFiles = {
       faahhh: '/meme-sounds/faahhh.mp3',
       meow: '/meme-sounds/meow.mp3',
@@ -210,16 +211,24 @@ export class AudioEngine {
       return;
     }
 
-    const value = event.value ?? event.pitch ?? 0.5;
-    const freq = event.freq || this.noteForValue(value, event.range || 14, event.octave ?? 0);
-    const volume = Math.min(1, 0.15 + vel * 0.85) * (event.gain ?? 1);
-    playNote(this.ctx, this._eventDest(), event.instrument || this.settings.instrument, freq, volume, this.ctx.currentTime + (event.delay || 0));
+    const nowMs = performance.now();
+    if (nowMs - this.lastCollisionAt < 35) return; // global throttle to prevent crackle/overload
+    this.lastCollisionAt = nowMs;
 
-    // ASMR layer on stronger hits
-    if (vel > 0.15 && this.settings.asmr > 0.01) {
-      const seed = (this.eventSeed++ % 100000) + 1;
-      if ((event.type === 'click' || vel > 0.6)) playClick(this.ctx, this.asmrGain, vel * 0.7, this.ctx.currentTime, seed);
-      else if (event.type === 'whoosh') playWhoosh(this.ctx, this.asmrGain, vel * 0.5, this.ctx.currentTime, seed);
+    try {
+      const value = event.value ?? event.pitch ?? 0.5;
+      const freq = event.freq || this.noteForValue(value, event.range || 14, event.octave ?? 0);
+      const volume = Math.min(0.85, (0.12 + vel * 0.7) * (event.gain ?? 1));
+      playNote(this.ctx, this._eventDest(), event.instrument || this.settings.instrument, freq, volume, this.ctx.currentTime + (event.delay || 0));
+
+      // ASMR layer on stronger hits
+      if (vel > 0.2 && this.settings.asmr > 0.01) {
+        const seed = (this.eventSeed++ % 100000) + 1;
+        if ((event.type === 'click' || vel > 0.75)) playClick(this.ctx, this.asmrGain, vel * 0.45, this.ctx.currentTime, seed);
+        else if (event.type === 'whoosh') playWhoosh(this.ctx, this.asmrGain, vel * 0.35, this.ctx.currentTime, seed);
+      }
+    } catch (e) {
+      console.warn('Collision audio failed:', e);
     }
   }
 
