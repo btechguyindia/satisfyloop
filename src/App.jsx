@@ -100,35 +100,46 @@ function getActiveFrequency(settings, startedAtMs = 0) {
 
 function drawFrequencyOverlay(ctx, w, h, freq, alpha = 1) {
   if (!freq) return;
-  const pad = Math.max(12, Math.round(w * 0.018));
-  const boxW = Math.min(w - pad * 2, Math.round(w * 0.42));
-  const boxH = Math.max(64, Math.round(h * 0.11));
-  const x = pad;
-  const y = h - boxH - pad;
-  ctx.save();
-  ctx.globalAlpha = 0.88 * alpha;
-  ctx.fillStyle = 'rgba(0,0,0,0.42)';
-  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(x, y, boxW, boxH, 12);
-  ctx.fill();
-  ctx.stroke();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 ${Math.max(14, Math.round(w * 0.018))}px system-ui, sans-serif`;
-  ctx.fillText(`${freq.hz} Hz • ${freq.label}`, x + 14, y + 28);
-  ctx.fillStyle = 'rgba(255,255,255,0.86)';
-  ctx.font = `500 ${Math.max(12, Math.round(w * 0.013))}px system-ui, sans-serif`;
-  const benefit = String(freq.benefit || '');
-  ctx.fillText(benefit.length > 64 ? benefit.slice(0, 61) + '…' : benefit, x + 14, y + 50, boxW - 28);
-  // small pulse
+  const pad = Math.max(16, Math.round(w * 0.028));
   const t = performance.now() / 1000;
-  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.5, Math.min(8, (Number(freq.hz) || 2) / 60)));
-  ctx.fillStyle = `rgba(120, 220, 255, ${0.35 + pulse * 0.45})`;
+  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.4, Math.min(6, (Number(freq.hz) || 432) / 120)));
+  const x = pad;
+  const y = h - pad;
+  const titleSize = Math.max(22, Math.round(w * 0.032));
+  const subSize = Math.max(13, Math.round(w * 0.015));
+  const benefitSize = Math.max(12, Math.round(w * 0.013));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textBaseline = 'alphabetic';
+  ctx.shadowColor = `rgba(0,0,0,${0.55 + pulse * 0.15})`;
+  ctx.shadowBlur = Math.max(8, Math.round(w * 0.008));
+  ctx.shadowOffsetY = 1;
+
+  // Hz + label
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.font = `600 ${titleSize}px "Georgia", "Times New Roman", serif`;
+  ctx.fillText(`${freq.hz} Hz`, x, y - benefitSize - subSize - 18);
+
+  ctx.font = `500 ${subSize}px "Georgia", "Times New Roman", serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillText(String(freq.label || ''), x, y - benefitSize - 8, w - pad * 2);
+
+  // benefit
+  ctx.font = `400 ${benefitSize}px "Trebuchet MS", "Segoe UI", sans-serif`;
+  ctx.fillStyle = `rgba(220, 245, 255, ${0.82 + pulse * 0.12})`;
+  const benefit = String(freq.benefit || '');
+  ctx.fillText(benefit, x, y, w - pad * 2);
+
+  // subtle animated accent line
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = `rgba(255,255,255,${0.28 + pulse * 0.25})`;
+  ctx.lineWidth = Math.max(1, Math.round(w * 0.0015));
   ctx.beginPath();
-  ctx.arc(x + boxW - 22, y + 28, 6 + pulse * 4, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(x, y - benefitSize - subSize - 30);
+  ctx.lineTo(x + Math.min(w * 0.28, 180 + pulse * 40), y - benefitSize - subSize - 30);
+  ctx.stroke();
+
   ctx.restore();
 }
 
