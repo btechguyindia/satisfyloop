@@ -39,6 +39,9 @@ export class AudioEngine {
     this.backingBuffer = null;
     this.backingSource = null;
     this.backingGain = null;
+    this.freqOsc = null;
+    this.freqGain = null;
+    this.freqStopTimer = null;
     this.memeFiles = {
       faahhh: '/meme-sounds/faahhh.mp3',
       meow: '/meme-sounds/meow.mp3',
@@ -379,10 +382,45 @@ export class AudioEngine {
     return this._bus;
   }
 
+  startFrequencyTone(hz = 432, { durationSec = 60, gain = 0.12 } = {}) {
+    if (!this.ctx) this._init();
+    this.stopFrequencyTone();
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(Math.max(20, Math.min(20000, Number(hz) || 432)), t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(Math.max(0.01, Math.min(0.3, gain)), t + 0.4);
+    osc.connect(g);
+    g.connect(this._eventDest());
+    osc.start(t);
+    this.freqOsc = osc;
+    this.freqGain = g;
+    if (this.freqStopTimer) { clearTimeout(this.freqStopTimer); this.freqStopTimer = null; }
+    if (durationSec > 0) {
+      const ms = Math.max(1, durationSec) * 1000;
+      this.freqStopTimer = setTimeout(() => { this.stopFrequencyTone(); }, ms);
+    }
+    return true;
+  }
+
+  stopFrequencyTone() {
+    if (this.freqStopTimer) { clearTimeout(this.freqStopTimer); this.freqStopTimer = null; }
+    if (this.freqOsc && this.ctx) {
+      const t = this.ctx.currentTime;
+      try { this.freqGain?.gain.setTargetAtTime(0.0001, t, 0.05); } catch {}
+      try { this.freqOsc.stop(t + 0.2); } catch {}
+    }
+    this.freqOsc = null;
+    this.freqGain = null;
+  }
+
   suspend() { if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {}); }
   resume() { if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {}); }
 
   async close() {
+    this.stopFrequencyTone();
     this.stopBackingTrack();
     this._stopAmbient();
     if (this.ctx) {

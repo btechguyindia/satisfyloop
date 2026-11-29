@@ -98,6 +98,68 @@ function getActiveFrequency(settings, startedAtMs = 0) {
   return { ...list[idx], index: idx, total: list.length };
 }
 
+function drawFrequencyFocusCard(ctx, w, h, freq, alpha = 1) {
+  if (!freq) return;
+  const t = performance.now() / 1000;
+  const hz = Number(freq.hz) || 432;
+  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.4, Math.min(6, hz / 120)));
+  const cardW = w * 0.8;
+  const cardH = h * 0.8;
+  const x = (w - cardW) / 2;
+  const y = (h - cardH) / 2;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // backdrop
+  ctx.fillStyle = `rgba(5, 8, 20, ${0.28 + pulse * 0.05})`;
+  ctx.fillRect(0, 0, w, h);
+  // card glow
+  const g = ctx.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, Math.max(cardW, cardH) * 0.65);
+  g.addColorStop(0, `rgba(120, 180, 255, ${0.14 + pulse * 0.08})`);
+  g.addColorStop(0.55, `rgba(255,255,255, ${0.05})`);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, cardW, cardH);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = Math.max(10, w * 0.012);
+  ctx.fillStyle = 'rgba(255,255,255,0.98)';
+  ctx.font = `700 ${Math.max(42, Math.round(w * 0.075))}px "Palatino Linotype", "Book Antiqua", Georgia, serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
+  ctx.fillText(`${hz} Hz`, w / 2, h * 0.42);
+
+  ctx.shadowBlur = Math.max(8, w * 0.009);
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.font = `600 ${Math.max(22, Math.round(w * 0.032))}px "Trebuchet MS", "Segoe UI", system-ui, sans-serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '1px';
+  const label = String(freq.label || '');
+  ctx.fillText(label.length > 60 ? label.slice(0, 57) + '…' : label, w / 2, h * 0.52);
+
+  ctx.shadowBlur = Math.max(6, w * 0.007);
+  ctx.fillStyle = `rgba(255,255,255,${0.82 + pulse * 0.08})`;
+  ctx.font = `400 ${Math.max(16, Math.round(w * 0.022))}px "Trebuchet MS", "Segoe UI", system-ui, sans-serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0.4px';
+  const benefit = String(freq.benefit || '');
+  ctx.fillText(benefit.length > 90 ? benefit.slice(0, 87) + '…' : benefit, w / 2, h * 0.6, cardW * 0.92);
+
+  // wave
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = `rgba(255,255,255,${0.28 + pulse * 0.22})`;
+  ctx.lineWidth = Math.max(2, w * 0.0022);
+  ctx.beginPath();
+  const waveW = cardW * 0.72;
+  const startX = (w - waveW) / 2;
+  const waveY = h * 0.69;
+  for (let i = 0; i <= 120; i++) {
+    const px = startX + (i / 120) * waveW;
+    const py = waveY + Math.sin((i / 120) * Math.PI * 6 + t * (hz / 160)) * (8 + pulse * 10);
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawFrequencyOverlay(ctx, w, h, freq, alpha = 1) {
   if (!freq) return;
   const t = performance.now() / 1000;
@@ -210,6 +272,8 @@ export default function App() {
   const recorderRef = useRef(null);
   const recordTimerRef = useRef(null);
   const recordStartTimeRef = useRef(0);
+  const freqFocusTimerRef = useRef(null);
+  const freqFocusRef = useRef(null);
   const bestThumbRef = useRef({ score: -1, dataUrl: null });
   const hookOverlayRef = useRef({ text: '', startedAt: 0, durationMs: HOOK_OVERLAY_MS });
   const autoGenerateRef = useRef(false);
@@ -263,6 +327,8 @@ export default function App() {
   const [trendQuery, setTrendQuery] = useState('');
   const [freqQuery, setFreqQuery] = useState('');
   const [freqCategory, setFreqCategory] = useState('All');
+  const [freqFocus, setFreqFocus] = useState(null); // { index, until }
+  useEffect(() => { freqFocusRef.current = freqFocus; }, [freqFocus]);
   const [trendFamily, setTrendFamily] = useState('All');
   const [viralIdeaId, setViralIdeaId] = useState(() => localStorage.getItem('sl_viral_idea_id') || 'auto');
   const [viralCategory, setViralCategory] = useState('All');
@@ -340,7 +406,11 @@ export default function App() {
     }
     // Frequency overlay (recorded into video)
     const sRef = settingsRef.current;
-    if (sRef?.frequencyEnabled && sRef?.frequencyOverlay) {
+    const focus = freqFocusRef.current;
+    if (focus && (!focus.until || focus.until > Date.now())) {
+      const f = FREQUENCIES[Math.max(0, Math.min(FREQUENCIES.length - 1, Number(focus.index) || 0))];
+      drawFrequencyFocusCard(ctx, canvas.width, canvas.height, f, 1);
+    } else if (sRef?.frequencyEnabled && sRef?.frequencyOverlay) {
       const freq = getActiveFrequency(sRef, recordStartTimeRef.current || 0);
       drawFrequencyOverlay(ctx, canvas.width, canvas.height, freq, 1);
     }
@@ -429,6 +499,32 @@ export default function App() {
   }, [settings, videoNumber, viralIdeaId, viralCategory]);
 
   const updateSetting = (key, value) => setSettings(s => ({ ...s, [key]: value }));
+
+  const stopFrequencyFocus = useCallback(() => {
+    if (freqFocusTimerRef.current) { clearTimeout(freqFocusTimerRef.current); freqFocusTimerRef.current = null; }
+    try { audioRef.current?.stopFrequencyTone?.(); } catch {}
+    setFreqFocus(null);
+  }, []);
+
+  const playFrequencyFocus = useCallback(async (idxArg) => {
+    const idx = Math.max(0, Math.min(FREQUENCIES.length - 1, Number(idxArg ?? settingsRef.current.frequencyIndex) || 0));
+    const f = FREQUENCIES[idx];
+    if (!f) return;
+    updateSetting('frequencyIndex', idx);
+    updateSetting('frequencyEnabled', true);
+    updateSetting('frequencyOverlay', true);
+    updateSetting('frequencyAutoCycle', false);
+    await ensureAudio();
+    try { audioRef.current?.startFrequencyTone?.(f.hz, { durationSec: 60, gain: 0.12 }); } catch {}
+    if (freqFocusTimerRef.current) clearTimeout(freqFocusTimerRef.current);
+    setFreqFocus({ index: idx, until: Date.now() + 60000 });
+    freqFocusTimerRef.current = setTimeout(() => {
+      setFreqFocus(null);
+      try { audioRef.current?.stopFrequencyTone?.(); } catch {}
+      freqFocusTimerRef.current = null;
+    }, 60000);
+    setStatus(`Playing ${f.hz} Hz — ${f.label} for 1 minute.`);
+  }, [ensureAudio]);
 
   // "Auto" mode picks a fresh hot idea from the selected category for every seed.
   const ideaForSettings = (s) => resolveIdea(viralIdeaId, s.seed, viralCategory);
@@ -1573,7 +1669,7 @@ export default function App() {
           </div>
           <div className="field">
             <label>Frequency <strong>{filteredFrequencies.length} shown</strong></label>
-            <select value={String(settings.frequencyIndex ?? 0)} onChange={e => updateSetting('frequencyIndex', Number(e.target.value))}>
+            <select value={String(settings.frequencyIndex ?? 0)} onChange={e => { updateSetting('frequencyIndex', Number(e.target.value)); updateSetting('frequencyAutoCycle', false); }}>
               {filteredFrequencies.map((f) => {
                 const idx = FREQUENCIES.indexOf(f);
                 return <option key={`${f.label}-${f.hz}-${idx}`} value={idx}>{f.hz} Hz — {f.label}</option>;
@@ -1586,6 +1682,10 @@ export default function App() {
             <input type="number" min="3" max="120" value={settings.frequencyCycleSec ?? 15} onChange={e => updateSetting('frequencyCycleSec', Math.max(3, Math.min(120, Number(e.target.value) || 15)))} />
           </div>
           <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyOverlay} onChange={e => updateSetting('frequencyOverlay', e.target.checked)} /> Show overlay on recorded video</label>
+          <div className="row" style={{ marginTop: 8, marginBottom: 8 }}>
+            <button className="btn primary" onClick={() => playFrequencyFocus(settings.frequencyIndex)}>Apply & Play 1 Min</button>
+            <button className="btn" onClick={stopFrequencyFocus} disabled={!freqFocus}>Stop Frequency</button>
+          </div>
           <div className="meta">
             {(() => { const f = FREQUENCIES[Math.max(0, Math.min(FREQUENCIES.length-1, Number(settings.frequencyIndex)||0))]; return f ? `Selected: ${f.hz} Hz — ${f.label}. Benefit: ${f.benefit}.` : 'Select a frequency.'; })()}
           </div>
