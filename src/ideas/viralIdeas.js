@@ -1,5 +1,6 @@
 import { VIRAL_IDEA_ROWS } from './viralIdeasData.js';
 import { createRng } from '../utils/rng.js';
+import { IDEA_SCENE_MAP } from '../scenes/ViralScenes.js';
 
 // Categories are ordered: the first matching rule wins.
 const CATEGORY_DEFS = [
@@ -91,6 +92,15 @@ export function resolveIdea(ideaId, seed = '', category = 'All') {
   return pickViralIdea(createRng(`idea|${seed}|${category}`), category);
 }
 
+// Pick an animated scene that visually matches the chosen idea's format.
+// Prefer the purpose-built viral scenes so the hook and the animation agree.
+export function sceneForIdea(idea, seed = '') {
+  const ids = IDEA_SCENE_MAP[idea.category] || IDEA_SCENE_MAP.satisfying;
+  const viralIds = ids.filter(id => String(id).startsWith('viral'));
+  const rng = createRng(`scene|${seed}|${idea.id}`);
+  return (viralIds.length && rng.chance(0.82)) ? rng.pick(viralIds) : rng.pick(ids);
+}
+
 const TITLE_TEMPLATES = {
   'soft-body': [
     '0% vs 100% Soft Body Sphere Drop 😳 #Satisfying #Shorts',
@@ -130,7 +140,7 @@ const TITLE_TEMPLATES = {
   ],
   loop: [
     'The Most Satisfying Loop You’ll See Today ♾️ #Shorts',
-    'Endless {scene} Loop — Oddly Satisfying ✨',
+    '{scene} — Oddly Satisfying ✨',
     'A Loop So Smooth It Feels Illegal 😍 #Shorts',
     'Perfect Loop, Zero Glitches 🌀 #Satisfying',
   ],

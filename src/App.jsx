@@ -100,45 +100,64 @@ function getActiveFrequency(settings, startedAtMs = 0) {
 
 function drawFrequencyOverlay(ctx, w, h, freq, alpha = 1) {
   if (!freq) return;
-  const pad = Math.max(16, Math.round(w * 0.028));
   const t = performance.now() / 1000;
-  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.4, Math.min(6, (Number(freq.hz) || 432) / 120)));
-  const x = pad;
-  const y = h - pad;
-  const titleSize = Math.max(22, Math.round(w * 0.032));
-  const subSize = Math.max(13, Math.round(w * 0.015));
-  const benefitSize = Math.max(12, Math.round(w * 0.013));
+  const hz = Number(freq.hz) || 432;
+  const pulse = 0.5 + 0.5 * Math.sin(t * Math.max(0.4, Math.min(6, hz / 120)));
+  const cx = w / 2;
+  const baseY = h - Math.max(70, h * 0.11);
 
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.textBaseline = 'alphabetic';
-  ctx.shadowColor = `rgba(0,0,0,${0.55 + pulse * 0.15})`;
-  ctx.shadowBlur = Math.max(8, Math.round(w * 0.008));
-  ctx.shadowOffsetY = 1;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
 
-  // Hz + label
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.font = `600 ${titleSize}px "Georgia", "Times New Roman", serif`;
-  ctx.fillText(`${freq.hz} Hz`, x, y - benefitSize - subSize - 18);
+  // Soft ambient glow behind text (no solid box)
+  const glowR = Math.max(120, w * 0.22);
+  const grad = ctx.createRadialGradient(cx, baseY, 10, cx, baseY, glowR);
+  grad.addColorStop(0, `rgba(255,255,255,${0.10 + pulse * 0.06})`);
+  grad.addColorStop(0.5, `rgba(140, 200, 255,${0.05 + pulse * 0.03})`);
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, baseY - glowR, w, glowR * 2);
 
-  ctx.font = `500 ${subSize}px "Georgia", "Times New Roman", serif`;
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.fillText(String(freq.label || ''), x, y - benefitSize - 8, w - pad * 2);
-
-  // benefit
-  ctx.font = `400 ${benefitSize}px "Trebuchet MS", "Segoe UI", sans-serif`;
-  ctx.fillStyle = `rgba(220, 245, 255, ${0.82 + pulse * 0.12})`;
-  const benefit = String(freq.benefit || '');
-  ctx.fillText(benefit, x, y, w - pad * 2);
-
-  // subtle animated accent line
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = `rgba(255,255,255,${0.28 + pulse * 0.25})`;
-  ctx.lineWidth = Math.max(1, Math.round(w * 0.0015));
+  // Animated frequency wave line
+  ctx.strokeStyle = `rgba(255,255,255,${0.22 + pulse * 0.18})`;
+  ctx.lineWidth = Math.max(1, w * 0.0015);
   ctx.beginPath();
-  ctx.moveTo(x, y - benefitSize - subSize - 30);
-  ctx.lineTo(x + Math.min(w * 0.28, 180 + pulse * 40), y - benefitSize - subSize - 30);
+  const waveW = Math.min(w * 0.5, 420);
+  const startX = cx - waveW / 2;
+  const waveY = baseY + Math.max(28, h * 0.038);
+  for (let i = 0; i <= 80; i++) {
+    const x = startX + (i / 80) * waveW;
+    const y = waveY + Math.sin((i / 80) * Math.PI * 4 + t * (hz / 180)) * (3 + pulse * 4);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
   ctx.stroke();
+
+  // Main frequency text
+  ctx.shadowColor = `rgba(0,0,0,${0.55})`;
+  ctx.shadowBlur = Math.max(8, w * 0.012);
+  ctx.shadowOffsetY = Math.max(1, w * 0.002);
+  ctx.fillStyle = `rgba(255,255,255,${0.95})`;
+  ctx.font = `600 ${Math.max(20, Math.round(w * 0.028))}px "Palatino Linotype", "Book Antiqua", Georgia, serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '1px';
+  ctx.fillText(`${hz} Hz`, cx, baseY - Math.max(16, h * 0.018));
+
+  // Label
+  ctx.shadowBlur = Math.max(6, w * 0.008);
+  ctx.fillStyle = `rgba(255,255,255,${0.9})`;
+  ctx.font = `500 ${Math.max(13, Math.round(w * 0.016))}px "Trebuchet MS", "Segoe UI", system-ui, sans-serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0.5px';
+  const label = String(freq.label || '');
+  ctx.fillText(label.length > 56 ? label.slice(0, 53) + '…' : label, cx, baseY + Math.max(8, h * 0.008));
+
+  // Benefit
+  ctx.shadowBlur = Math.max(5, w * 0.006);
+  ctx.fillStyle = `rgba(255,255,255,${0.72 + pulse * 0.08})`;
+  ctx.font = `400 ${Math.max(11, Math.round(w * 0.0125))}px "Trebuchet MS", "Segoe UI", system-ui, sans-serif`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0.2px';
+  const benefit = String(freq.benefit || '');
+  ctx.fillText(benefit.length > 72 ? benefit.slice(0, 69) + '…' : benefit, cx, waveY + Math.max(18, h * 0.022));
 
   ctx.restore();
 }
