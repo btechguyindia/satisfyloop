@@ -128,6 +128,11 @@ export class CinematicRenderer {
     this.world = null;
     this.physics = null;
     this.physicsBodies = [];
+    this.impactParticles = [];
+    this.cameraShake = 0;
+    this.cameraShakeX = 0;
+    this.cameraShakeY = 0;
+    this.impactFlash = 0;
     this.environment = null;
     this.activeSceneId = null;
     this.updaters = [];
@@ -164,6 +169,10 @@ export class CinematicRenderer {
     this.physics.defaultContactMaterial.friction = 0.32;
     this.physics.defaultContactMaterial.restitution = 0.24;
     this.physicsBodies = [];
+    this.cameraShake = 0;
+    this.cameraShakeX = 0;
+    this.cameraShakeY = 0;
+    this.impactFlash = 0;
     this.rng = createRng(seed);
     this.clock = 0;
     this.updaters = [];
@@ -180,6 +189,7 @@ export class CinematicRenderer {
     this.setSize(width, height);
     this.addStage();
     this.addAtmosphere();
+    this.addImpactSystem();
     this.buildSubject(sceneId, settings);
   }
 
@@ -230,6 +240,12 @@ export class CinematicRenderer {
     });
     this.physics.addBody(body);
     this.physicsBodies.push({ body, mesh });
+    if (mass > 0) {
+      body.addEventListener('collide', () => {
+        const impactSpeed = body.velocity.length();
+        if (impactSpeed > 1.8) this.emitImpact(body.position, impactSpeed);
+      });
+    }
     return body;
   }
 
@@ -248,6 +264,126 @@ export class CinematicRenderer {
   addPhysicsFloor(y = -2.72, width = 8, depth = 2) {
     const floor = this.addBox([width, 0.16, depth], '#101722', [0, y, 0], { roughness: 0.62 });
     this.addPhysicsBox(floor, [width, 0.16, depth]);
+  }
+
+  addImpactSystem() {
+    const capacity = 360;
+    const positions = new Float32Array(capacity * 3);
+    const colors = new Float32Array(capacity * 3);
+    this.impactColors = this.colors.map(color => new THREE.Color(color));
+    this.impactParticles = Array.from({ length: capacity }, () => ({
+      position: new THREE.Vector3(0, -100, 0),
+      velocity: new THREE.Vector3(),
+      life: 0,
+      maxLife: 1,
+      colorIndex: 0,
+    }));
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    this.impactPoints = new THREE.Points(geometry, new THREE.PointsMaterial({
+      size: 0.075,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    }));
+    this.impactPoints.frustumCulled = false;
+    this.impactPoints.visible = false;
+    this.world.add(this.impactPoints);
+    this.nextImpactParticle = 0;
+  }
+
+  addMotionTrail(color, pointCount = 20) {
+    const points = Array.from({ length: pointCount }, () => new THREE.Vector3());
+    const positions = new Float32Array(pointCount * 3);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setDrawRange(0, 0);
+    const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }));
+    line.frustumCulled = false;
+    this.world.add(line);
+    let head = 0;
+    let count = 0;
+    const lastPosition = new THREE.Vector3();
+    let hasLastPosition = false;
+    return position => {
+      if (hasLastPosition && lastPosition.distanceToSquared(position) > 2.25) {
+        head = 0;
+        count = 0;
+        geometry.setDrawRange(0, 0);
+      }
+      points[head].copy(position);
+      lastPosition.copy(position);
+      hasLastPosition = true;
+      head = (head + 1) % pointCount;
+      count = Math.min(pointCount, count + 1);
+      const start = (head - count + pointCount) % pointCount;
+      for (let i = 0; i < count; i++) {
+        const point = points[(start + i) % pointCount];
+        positions[i * 3] = point.x;
+        positions[i * 3 + 1] = point.y;
+        positions[i * 3 + 2] = point.z;
+      }
+      geometry.attributes.position.needsUpdate = true;
+      geometry.setDrawRange(0, count);
+    };
+  }
+
+  emitImpact(position, force) {
+    if (!this.impactParticles.length) return;
+    const count = Math.round(clamp(7 + force * 1.8, 8, 24));
+    for (let i = 0; i < count; i++) {
+      const particle = this.impactParticles[this.nextImpactParticle];
+      this.nextImpactParticle = (this.nextImpactParticle + 1) % this.impactParticles.length;
+      const angle = this.rng() * Math.PI * 2;
+      const elevation = 0.18 + this.rng() * 0.82;
+      const speed = 0.6 + this.rng() * Math.min(4, force * 0.42);
+      particle.position.set(position.x, position.y, position.z);
+      particle.velocity.set(Math.cos(angle) * speed, elevation * speed, Math.sin(angle) * speed);
+      particle.life = 0.24 + this.rng() * 0.46;
+      particle.maxLife = particle.life;
+      particle.colorIndex = Math.floor(this.rng() * this.colors.length);
+    }
+    this.impactPoints.visible = true;
+    this.cameraShake = Math.min(0.18, this.cameraShake + force * 0.008);
+    this.cameraShakeX = (this.rng() - 0.5) * 1.2;
+    this.cameraShakeY = (this.rng() - 0.5) * 0.8;
+    this.impactFlash = Math.min(1, this.impactFlash + force * 0.09);
+  }
+
+  updateImpactSystem(dt) {
+    if (!this.impactPoints?.visible) return;
+    const positions = this.impactPoints.geometry.attributes.position.array;
+    const colors = this.impactPoints.geometry.attributes.color.array;
+    this.impactParticles.forEach((particle, i) => {
+      if (particle.life > 0) {
+        particle.life -= dt;
+        particle.velocity.y -= 9.82 * dt;
+        particle.velocity.multiplyScalar(Math.exp(-0.45 * dt));
+        particle.position.addScaledVector(particle.velocity, dt);
+        if (particle.life <= 0) particle.position.y = -100;
+      }
+      positions[i * 3] = particle.position.x;
+      positions[i * 3 + 1] = particle.position.y;
+      positions[i * 3 + 2] = particle.position.z;
+      const fade = Math.max(0, particle.life / particle.maxLife);
+      const color = this.impactColors[particle.colorIndex] || this.impactColors[0];
+      colors[i * 3] = color.r * fade;
+      colors[i * 3 + 1] = color.g * fade;
+      colors[i * 3 + 2] = color.b * fade;
+    });
+    this.impactPoints.geometry.attributes.position.needsUpdate = true;
+    this.impactPoints.geometry.attributes.color.needsUpdate = true;
+    if (!this.impactParticles.some(particle => particle.life > 0)) this.impactPoints.visible = false;
   }
 
   addTorus(radius, tube, color, position, options = {}) {
@@ -406,7 +542,12 @@ export class CinematicRenderer {
     const marbles = [];
     for (let i = 0; i < count; i++) {
       const mesh = this.addSphere(radius, this.colors[i % this.colors.length], [0, 0, 0], { metalness: 0.55, roughness: 0.12 });
-      marbles.push({ mesh, progress: i / count, velocity: 0.7 + this.rng() * 0.3 });
+      marbles.push({
+        mesh,
+        progress: i / count,
+        velocity: 0.7 + this.rng() * 0.3,
+        trail: this.addMotionTrail(this.colors[i % this.colors.length], 16),
+      });
     }
     this.updaters.push((_time, dt, settings) => {
       for (const marble of marbles) {
@@ -421,8 +562,10 @@ export class CinematicRenderer {
         }
         marble.mesh.position.copy(curve.getPointAt(marble.progress));
         marble.mesh.rotation.z += marble.velocity * dt / radius;
+        marble.trail(marble.mesh.position);
       }
     });
+    return marbles;
   }
 
   buildSubject(sceneId, settings) {
@@ -512,12 +655,21 @@ export class CinematicRenderer {
             this.material(this.colors[i % this.colors.length], { metalness: 0.78, roughness: 0.16, glow: 0.12 }),
             [0, 0.1, -i * 0.16]
           );
-          rings.push(ring);
+          rings.push({ ring, direction: i % 2 ? -1 : 1, angularVelocity: 0 });
         }
         const marble = ball(1.5, 0, 0.35, 0.19, '#f7fbff', { metalness: 0.68, roughness: 0.1 });
-        this.updaters.push((time, _dt, cfg) => {
-          rings.forEach((ring, i) => { ring.rotation.z = time * (0.18 + i * 0.07) * (cfg.speed || 1) * (i % 2 ? -1 : 1); });
-          marble.position.set(Math.cos(time * 0.75) * 1.85, Math.sin(time * 0.75) * 1.3, 0.4);
+        const marbleOrbit = {
+          mesh: marble, x: 1.85, y: 0, z: 0.4, vx: 0, vy: 0.85, vz: 0,
+          trail: this.addMotionTrail('#f8fdff', 24),
+        };
+        this.updaters.push((_time, dt, cfg) => {
+          rings.forEach(state => {
+            const target = 0.25 * (cfg.speed || 1) * state.direction;
+            state.angularVelocity += (target - state.angularVelocity) * Math.min(1, dt * 1.4);
+            state.ring.rotation.z += state.angularVelocity * dt;
+          });
+          this.updateOrbitals([marbleOrbit], dt, cfg, 1.8);
+          marbleOrbit.trail(marble.position);
         });
         break;
       }
@@ -631,21 +783,48 @@ export class CinematicRenderer {
             this.material(this.colors[i % this.colors.length], { metalness: 0.24, roughness: 0.2, glow: 0.08 }),
             [(i - 1.5) * 1.38, Math.sin(i * 1.7) * 0.35, (i % 2) * 0.5]
           );
-          shapes.push({ mesh, geometry, base, phase: i * 1.2 });
+          shapes.push({
+            mesh,
+            geometry,
+            base,
+            offsets: new Float32Array(base.length / 3),
+            velocities: new Float32Array(base.length / 3),
+            direction: new THREE.Vector3(1, 0, 0),
+            nextPulse: 0.7 + rng() * 1.5,
+            angularVelocity: (rng() - 0.5) * 0.3,
+          });
         }
-        this.updaters.push((time, _dt, cfg) => shapes.forEach(({ mesh, geometry, base, phase }, i) => {
+        this.updaters.push((time, dt, cfg) => shapes.forEach(shape => {
+          const { mesh, geometry, base, offsets, velocities } = shape;
+          if (time >= shape.nextPulse) {
+            shape.direction.set(rng() - 0.5, rng() - 0.5, rng() - 0.5).normalize();
+            for (let vertex = 0; vertex < offsets.length; vertex++) {
+              const x = base[vertex * 3];
+              const y = base[vertex * 3 + 1];
+              const z = base[vertex * 3 + 2];
+              const length = Math.max(0.001, Math.hypot(x, y, z));
+              const alignment = (x * shape.direction.x + y * shape.direction.y + z * shape.direction.z) / length;
+              if (alignment > 0.28) velocities[vertex] += Math.exp(-((1 - alignment) ** 2) * 7) * (0.5 + rng() * 0.45);
+            }
+            this.emitImpact(mesh.position, 2.6);
+            shape.nextPulse = time + 1.8 + rng() * 2.2;
+          }
           const positions = geometry.attributes.position.array;
           for (let j = 0; j < positions.length; j += 3) {
+            const vertex = j / 3;
             const x = base[j], y = base[j + 1], z = base[j + 2];
             const length = Math.max(0.001, Math.sqrt(x * x + y * y + z * z));
-            const wave = 1 + 0.13 * Math.sin(time * (cfg.speed || 1) + x * 3 + y * 2 + phase);
-            positions[j] = x / length * wave * 0.88;
-            positions[j + 1] = y / length * wave * 0.88;
-            positions[j + 2] = z / length * wave * 0.88;
+            const acceleration = -28 * offsets[vertex] - 6 * velocities[vertex];
+            velocities[vertex] += acceleration * dt;
+            offsets[vertex] += velocities[vertex] * dt;
+            const radius = 0.88 * (1 + offsets[vertex]);
+            positions[j] = x / length * radius;
+            positions[j + 1] = y / length * radius;
+            positions[j + 2] = z / length * radius;
           }
           geometry.attributes.position.needsUpdate = true;
           geometry.computeVertexNormals();
-          mesh.rotation.y = time * 0.12 + i;
+          mesh.rotation.y += shape.angularVelocity * dt * (cfg.speed || 1);
         }));
         break;
       }
@@ -849,9 +1028,13 @@ export class CinematicRenderer {
             vx: -Math.sin(angle) * speed,
             vy: 0,
             vz: Math.cos(angle) * speed,
+            trail: this.addMotionTrail(this.colors[i % this.colors.length], 14),
           };
         });
-        this.updaters.push((_time, dt, cfg) => this.updateOrbitals(orbits, dt, cfg, 4.5));
+        this.updaters.push((_time, dt, cfg) => {
+          this.updateOrbitals(orbits, dt, cfg, 4.5);
+          orbits.forEach(orbit => orbit.trail(orbit.mesh.position));
+        });
         break;
       }
       case 'viralMetronome': {
@@ -864,7 +1047,7 @@ export class CinematicRenderer {
         for (let i = 0; i < 8; i++) {
           const bar = box((i - 3.5) * 0.58, -1.55, 0, 0.5, 0.15, 0.7, this.colors[i % this.colors.length], { metalness: 0.78, roughness: 0.2 });
           bar.scale.z = 0.55 + (i % 4) * 0.14;
-          bars.push(bar);
+          bars.push({ mesh: bar, displacement: 0, velocity: 0, cooldown: 0 });
         }
         const curve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(-2.5, 2.2, 0.3), new THREE.Vector3(-1.7, 1.45, 0.3),
@@ -872,10 +1055,22 @@ export class CinematicRenderer {
           new THREE.Vector3(1.1, -0.25, 0.3), new THREE.Vector3(2.1, -1.1, 0.3),
         ]);
         this.addMesh(new THREE.TubeGeometry(curve, 120, 0.035, 8, false), this.material('#b2c1d1', { metalness: 0.7, roughness: 0.2 }));
-        this.addTrackMarbles(8, curve, 0.13);
-        this.updaters.push((time, _dt, cfg) => bars.forEach((bar, i) => {
-          const hit = Math.max(0, 1 - ((time * (cfg.speed || 1) * 1.6 + i * 0.22) % 2.2) * 2);
-          bar.position.y = -1.55 - hit * 0.12;
+        const marbles = this.addTrackMarbles(8, curve, 0.13);
+        this.updaters.push((_time, dt) => bars.forEach(state => {
+          const { mesh } = state;
+          state.cooldown = Math.max(0, state.cooldown - dt);
+          const nearby = marbles.some(marble =>
+            Math.abs(marble.mesh.position.x - mesh.position.x) < 0.28
+            && Math.abs(marble.mesh.position.y - mesh.position.y) < 0.55
+          );
+          if (nearby && !state.cooldown) {
+            state.velocity -= 1.8;
+            state.cooldown = 0.38;
+            this.emitImpact(mesh.position, 2.2);
+          }
+          state.velocity += (-34 * state.displacement - 7 * state.velocity) * dt;
+          state.displacement += state.velocity * dt;
+          mesh.position.y = -1.55 + state.displacement;
         }));
         break;
       }
@@ -883,31 +1078,77 @@ export class CinematicRenderer {
         const track = this.addMesh(new THREE.TorusGeometry(2.15, 0.11, 12, 120), this.material('#aeb9c7', { metalness: 0.7, roughness: 0.24 }), [0, -0.25, 0]);
         track.scale.y = 0.62;
         const racers = Array.from({ length: 5 }, (_, i) => ({
-          mesh: this.addBox([0.3, 0.3, 0.3], this.colors[i % this.colors.length], [0, 0, 0]),
-          offset: i / 5,
-          speed: 0.055 + i * 0.0025,
+          mesh: this.addBox([0.3, 0.3, 0.3], this.colors[i % this.colors.length], [0, -0.12, 0]),
+          progress: i / 5,
+          velocity: 0.5 + rng() * 0.12,
+          targetVelocity: 0.52 + i * 0.035,
+          lane: (i % 2 ? 1 : -1) * 0.045,
+          collisionCooldown: 0,
+          trail: this.addMotionTrail(this.colors[i % this.colors.length], 18),
         }));
-        this.updaters.push((time, _dt, cfg) => racers.forEach(({ mesh, offset, speed }) => {
-          const a = (time * speed * (cfg.speed || 1) + offset) * Math.PI * 2;
-          mesh.position.set(Math.cos(a) * 2.15, -0.12 + Math.sin(time * 7 + offset) * 0.12, Math.sin(a) * 1.3);
-          mesh.rotation.y = -a;
-          mesh.rotation.z = Math.sin(time * 4 + offset) * 0.2;
-        }));
+        this.updaters.push((_time, dt, cfg) => {
+          const speedScale = cfg.speed || 1;
+          racers.forEach(racer => {
+            racer.velocity += (racer.targetVelocity - racer.velocity) * Math.min(1, dt * 0.35);
+            racer.progress = (racer.progress + racer.velocity * speedScale * dt / (Math.PI * 2)) % 1;
+            racer.collisionCooldown = Math.max(0, racer.collisionCooldown - dt);
+            const angle = racer.progress * Math.PI * 2;
+            const radius = 2.15 + racer.lane;
+            racer.mesh.position.set(Math.cos(angle) * radius, -0.12, Math.sin(angle) * radius * 0.62);
+            racer.mesh.rotation.y = -angle;
+            racer.trail(racer.mesh.position);
+          });
+          for (let i = 0; i < racers.length; i++) {
+            for (let j = i + 1; j < racers.length; j++) {
+              const a = racers[i];
+              const b = racers[j];
+              if (a.collisionCooldown || b.collisionCooldown
+                || a.mesh.position.distanceToSquared(b.mesh.position) > 0.19) continue;
+              const incoming = a.velocity;
+              a.velocity = b.velocity * 0.94;
+              b.velocity = incoming * 0.94;
+              a.collisionCooldown = 0.45;
+              b.collisionCooldown = 0.45;
+              const impactPoint = a.mesh.position.clone().add(b.mesh.position).multiplyScalar(0.5);
+              this.emitImpact(impactPoint, 3.2);
+            }
+          }
+        });
         break;
       }
       case 'viralGuessSong': {
         const core = ball(0, 0, 0, 0.85, this.colors[2], { metalness: 0.4, roughness: 0.16, glow: 0.12 });
-        const orbs = Array.from({ length: 12 }, (_, i) => ({
-          mesh: ball(0, 0, 0, 0.16 + (i % 3) * 0.025, this.colors[i % this.colors.length], { metalness: 0.5, roughness: 0.16 }),
-          angle: (i / 12) * Math.PI * 2,
-          radius: 1.7 + (i % 3) * 0.38,
-        }));
-        this.updaters.push((time, _dt, cfg) => {
-          core.scale.setScalar(0.85 + Math.sin(time * 1.4) * 0.06);
-          orbs.forEach(({ mesh, angle, radius }, i) => {
-            const a = angle + time * (cfg.speed || 1) * (i % 2 ? -0.2 : 0.2);
-            mesh.position.set(Math.cos(a) * radius, Math.sin(a * 1.6) * 0.8, Math.sin(a) * radius);
-          });
+        const orbs = Array.from({ length: 12 }, (_, i) => {
+          const angle = (i / 12) * Math.PI * 2;
+          const radius = 1.7 + (i % 3) * 0.38;
+          const speed = Math.sqrt(2.6 / radius);
+          const mesh = ball(0, 0, 0, 0.16 + (i % 3) * 0.025, this.colors[i % this.colors.length], { metalness: 0.5, roughness: 0.16 });
+          return {
+            mesh,
+            x: Math.cos(angle) * radius,
+            y: Math.sin(i * 0.7) * 0.35,
+            z: Math.sin(angle) * radius,
+            vx: -Math.sin(angle) * speed,
+            vy: 0,
+            vz: Math.cos(angle) * speed,
+            trail: this.addMotionTrail(this.colors[i % this.colors.length], 16),
+          };
+        });
+        let pulse = 0;
+        let pulseVelocity = 0;
+        let nextPulse = 1.4;
+        this.updaters.push((time, dt, cfg) => {
+          if (time >= nextPulse) {
+            pulseVelocity += 0.7;
+            this.emitImpact(core.position, 2.1);
+            nextPulse = time + 2.2 + rng() * 1.4;
+          }
+          pulseVelocity += (-18 * pulse - 5 * pulseVelocity) * dt;
+          pulse += pulseVelocity * dt;
+          core.scale.setScalar(1 + pulse);
+          core.rotation.y += 0.22 * dt * (cfg.speed || 1);
+          this.updateOrbitals(orbs, dt, cfg, 2.6);
+          orbs.forEach(orb => orb.trail(orb.mesh.position));
         });
         break;
       }
@@ -920,12 +1161,21 @@ export class CinematicRenderer {
             [0, 0.8 - i * 0.58, -0.45]
           );
           ring.scale.x = 0.83;
-          rings.push({ ring, offset: i });
+          rings.push({
+            ring,
+            velocity: 2.15 + (i % 3) * 0.16,
+            angularVelocity: (rng() - 0.5) * 0.3,
+          });
         }
         const marble = ball(0, 2, 0.4, 0.22, '#f5fbff', { metalness: 0.68, roughness: 0.1 });
         const marbleBody = this.addPhysicsSphere(marble, 0.22, 0.45, { linearDamping: 0, angularDamping: 0.02 });
-        this.updaters.push((time, _dt, cfg) => {
-          rings.forEach(({ ring, offset }) => { ring.position.y = 0.8 - ((time * (cfg.speed || 1) * 0.8 + offset * 0.58) % 7); });
+        const marbleTrail = this.addMotionTrail('#f5fbff', 24);
+        this.updaters.push((_time, dt, cfg) => {
+          rings.forEach(state => {
+            state.ring.position.y -= state.velocity * (cfg.speed || 1) * dt;
+            state.ring.rotation.y += state.angularVelocity * dt;
+            if (state.ring.position.y < -6.2) state.ring.position.y += 7;
+          });
           if (marbleBody.position.y < -3.2) {
             marbleBody.position.set((rng() - 0.5) * 0.35, 2.1, 0.4);
             marbleBody.velocity.set((rng() - 0.5) * 0.45 * (cfg.speed || 1), 0, 0);
@@ -933,16 +1183,26 @@ export class CinematicRenderer {
             marbleBody.wakeUp();
             marble.position.copy(marbleBody.position);
           }
+          marbleTrail(marbleBody.position);
         });
         break;
       }
       case 'viralXylophone': {
         const bars = [];
+        const barResponses = [];
         for (let i = 0; i < 10; i++) {
           const bar = box((i - 4.5) * 0.44, -1.95, 0, 0.35, 0.12, 0.62, this.colors[i % this.colors.length], { metalness: 0.82, roughness: 0.18 });
           bar.scale.z = 0.6 + (i % 5) * 0.11;
           bars.push(bar);
-          this.addPhysicsBox(bar, [0.35, 0.12, 0.62 * bar.scale.z]);
+          const response = { mesh: bar, displacement: 0, velocity: 0, cooldown: 0 };
+          barResponses.push(response);
+          const barBody = this.addPhysicsBox(bar, [0.35, 0.12, 0.62 * bar.scale.z]);
+          barBody.addEventListener('collide', () => {
+            if (response.cooldown > 0) return;
+            response.velocity -= 1.4;
+            response.cooldown = 0.22;
+            this.emitImpact(bar.position, 2.4);
+          });
         }
         const balls = bars.map((_, i) => {
           const mesh = ball((i - 4.5) * 0.44 + (rng() - 0.5) * 0.2, 1.9, 0.25, 0.13, '#effaff', { metalness: 0.58, roughness: 0.1 });
@@ -950,18 +1210,26 @@ export class CinematicRenderer {
           body.velocity.x = (rng() - 0.5) * 0.35;
           return { mesh, body, age: 0 };
         });
-        this.updaters.push((_time, dt, cfg) => balls.forEach(ballState => {
-          ballState.age += dt;
-          const { mesh, body } = ballState;
-          if (ballState.age > 1.4 / (cfg.speed || 1)) {
-            body.position.set((mesh.position.x + (rng() - 0.5) * 0.28), 1.9, 0.25);
-            body.velocity.set((rng() - 0.5) * 0.35 * (cfg.speed || 1), 0, 0);
-            body.angularVelocity.set(0, 0, 0);
-            ballState.age = 0;
-            body.wakeUp();
-            mesh.position.copy(body.position);
-          }
-        }));
+        this.updaters.push((_time, dt, cfg) => {
+          barResponses.forEach(response => {
+            response.cooldown = Math.max(0, response.cooldown - dt);
+            response.velocity += (-38 * response.displacement - 8 * response.velocity) * dt;
+            response.displacement += response.velocity * dt;
+            response.mesh.position.y = -1.95 + response.displacement;
+          });
+          balls.forEach(ballState => {
+            ballState.age += dt;
+            const { mesh, body } = ballState;
+            if (ballState.age > 1.4 / (cfg.speed || 1)) {
+              body.position.set((mesh.position.x + (rng() - 0.5) * 0.28), 1.9, 0.25);
+              body.velocity.set((rng() - 0.5) * 0.35 * (cfg.speed || 1), 0, 0);
+              body.angularVelocity.set(0, 0, 0);
+              ballState.age = 0;
+              body.wakeUp();
+              mesh.position.copy(body.position);
+            }
+          });
+        });
         break;
       }
       case 'orbitSpheres': {
@@ -979,9 +1247,13 @@ export class CinematicRenderer {
             vx: -Math.sin(angle) * speed,
             vy: (rng() - 0.5) * 0.16,
             vz: Math.cos(angle) * speed,
+            trail: this.addMotionTrail(this.colors[i % this.colors.length], 16),
           };
         });
-        this.updaters.push((_time, dt, cfg) => this.updateOrbitals(orbs, dt, cfg, 4));
+        this.updaters.push((_time, dt, cfg) => {
+          this.updateOrbitals(orbs, dt, cfg, 4);
+          orbs.forEach(orb => orb.trail(orb.mesh.position));
+        });
         break;
       }
       case 'cubeCascade': {
@@ -1024,13 +1296,14 @@ export class CinematicRenderer {
             this.material(this.colors[i % this.colors.length], { metalness: 0.72, roughness: 0.18, glow: 0.28 }),
             [0, 0, -i * 1.65]
           );
-          rings.push({ ring, offset: i });
+          rings.push({ ring, angularVelocity: (rng() - 0.5) * 0.18 });
         }
         this.camera.position.set(0, 0, 9.5);
         this.camera.lookAt(0, 0, -12);
-        this.updaters.push((time, _dt, cfg) => rings.forEach(({ ring, offset }) => {
-          ring.position.z = -((time * (cfg.speed || 1) * 2.4 + offset * 1.65) % 33);
-          ring.rotation.z = Math.sin(time * 0.4 + offset) * 0.15;
+        this.updaters.push((_time, dt, cfg) => rings.forEach(({ ring, angularVelocity }) => {
+          ring.position.z += 2.4 * (cfg.speed || 1) * dt;
+          if (ring.position.z > 1.65) ring.position.z -= 33;
+          ring.rotation.z += angularVelocity * dt;
         }));
         break;
       }
@@ -1064,11 +1337,16 @@ export class CinematicRenderer {
         mesh.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
       }
     }
+    this.updateImpactSystem(dt);
+    this.cameraShake *= Math.exp(-13 * dt);
+    this.impactFlash *= Math.exp(-18 * dt);
+    this.fillLight.intensity = 32 + this.impactFlash * 34;
+    this.rimLight.intensity = 38 + this.impactFlash * 22;
     for (const update of this.updaters) update(time, dt, settings);
     if (this.activeSceneId !== 'neonTunnel') {
-      this.camera.position.x = Math.sin(time * 0.12) * 0.12 / scale;
-      this.camera.position.y = (2.1 + Math.sin(time * 0.09) * 0.08) / scale;
-      this.camera.position.z = 12.5 / scale;
+      this.camera.position.x = (Math.sin(time * 0.12) * 0.12 + this.cameraShakeX * this.cameraShake) / scale;
+      this.camera.position.y = (2.1 + Math.sin(time * 0.09) * 0.08 + this.cameraShakeY * this.cameraShake) / scale;
+      this.camera.position.z = (12.5 - this.cameraShake * 0.4) / scale;
       this.camera.lookAt(0, -0.15, 0);
     }
   }
@@ -1088,5 +1366,9 @@ export class CinematicRenderer {
     this.world = null;
     this.physics = null;
     this.physicsBodies = [];
+    this.impactParticles = [];
+    this.impactColors = [];
+    this.impactPoints = null;
+    this.updaters = [];
   }
 }
