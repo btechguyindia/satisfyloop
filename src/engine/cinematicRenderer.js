@@ -671,6 +671,24 @@ export class CinematicRenderer {
         const sheetGeometry = new THREE.PlaneGeometry(3.55, 3.72, 42, 64);
         const sheetBase = sheetGeometry.attributes.position.array.slice();
         const sheet = this.addMesh(sheetGeometry, this.material('#4ecdf2', { metalness: 0.08, roughness: 0.08, clearcoat: 1, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }), [0, -0.05, 0.22]);
+        for (let i = 0; i < 14; i++) {
+          const geometry = new THREE.IcosahedronGeometry(1, 1);
+          const points = geometry.attributes.position;
+          for (let vertex = 0; vertex < points.count; vertex++) {
+            const variation = 0.82 + rng() * 0.34;
+            points.setXYZ(vertex, points.getX(vertex) * variation, points.getY(vertex) * variation, points.getZ(vertex) * variation);
+          }
+          geometry.computeVertexNormals();
+          const side = i % 2 ? 1 : -1;
+          const row = Math.floor(i / 2);
+          const rock = this.addMesh(
+            geometry,
+            this.material(row % 3 ? '#303d42' : '#465054', { metalness: 0.04, roughness: 0.92, clearcoat: 0.08 }),
+            [side * (2.05 + rng() * 0.35), 1.48 - row * 0.5, -0.12 + rng() * 0.4]
+          );
+          rock.scale.set(0.34 + rng() * 0.28, 0.25 + rng() * 0.42, 0.35 + rng() * 0.32);
+          rock.rotation.set(rng() * 0.6, rng() * Math.PI, rng() * 0.5);
+        }
         const poolGeometry = new THREE.PlaneGeometry(7.5, 4.4, 72, 48);
         poolGeometry.rotateX(-Math.PI / 2);
         const poolBase = poolGeometry.attributes.position.array.slice();
@@ -692,6 +710,12 @@ export class CinematicRenderer {
           velocityY: -0.5 - rng() * 1.1,
           velocityZ: (rng() - 0.5) * 0.3,
         }));
+        const splashes = Array.from({ length: 72 }, () => {
+          const mesh = ball(0, -2.2, 0.4, 0.018 + rng() * 0.025, '#c5f8ff', { metalness: 0.04, roughness: 0.04, transparent: true, opacity: 0.82 });
+          mesh.visible = false;
+          return { mesh, velocityX: 0, velocityY: 0, velocityZ: 0, life: 0 };
+        });
+        let nextSplash = 0;
         const ripples = Array.from({ length: 8 }, (_, i) => {
           const ripple = this.addMesh(
             new THREE.TorusGeometry(0.18, 0.018, 8, 64),
@@ -708,7 +732,12 @@ export class CinematicRenderer {
           for (let i = 0; i < sheetPositions.length; i += 3) {
             const x = sheetBase[i];
             const y = sheetBase[i + 1];
-            sheetPositions[i + 2] = sheetBase[i + 2] + Math.sin(x * 4.2 + flow * 2.8 + y * 1.4) * 0.035 + Math.sin(y * 6 - flow * 1.8) * 0.018;
+            const edge = Math.pow(Math.abs(x) / 1.775, 3);
+            const current = Math.sin(x * 4.2 + flow * 2.8 + y * 1.4) * 0.11
+              + Math.sin(y * 6 - flow * 1.8 + x * 2.1) * 0.055;
+            sheetPositions[i] = x + Math.sin(flow * 1.7 + y * 3.2 + x * 2.8) * edge * 0.13;
+            sheetPositions[i + 1] = y + Math.sin(x * 2.7 + flow * 1.9 - y * 2.1) * 0.035;
+            sheetPositions[i + 2] = sheetBase[i + 2] + current * (0.75 + edge * 0.5);
           }
           sheetGeometry.attributes.position.needsUpdate = true;
           sheetGeometry.computeVertexNormals();
@@ -725,6 +754,16 @@ export class CinematicRenderer {
               const impact = Math.min(0.22, 0.06 + Math.abs(droplet.velocityY) * 0.008);
               waveField.current[index] += impact;
               waveField.previous[index] -= impact;
+              for (let particleIndex = 0; particleIndex < 3; particleIndex++) {
+                const splash = splashes[nextSplash];
+                nextSplash = (nextSplash + 1) % splashes.length;
+                splash.mesh.position.set(mesh.position.x, -2.05, mesh.position.z + 0.25);
+                splash.velocityX = (rng() - 0.5) * 2.4;
+                splash.velocityY = 1.2 + rng() * Math.min(2.5, Math.abs(droplet.velocityY) * 0.28);
+                splash.velocityZ = (rng() - 0.5) * 1.4;
+                splash.life = 0.42 + rng() * 0.42;
+                splash.mesh.visible = true;
+              }
               const ripple = ripples[nextRipple];
               ripple.age = 0;
               ripple.ripple.position.set(mesh.position.x, -2.25, mesh.position.z + 0.25);
@@ -736,6 +775,15 @@ export class CinematicRenderer {
               droplet.velocityY = -0.5 - rng() * 1.1;
               droplet.velocityZ = (rng() - 0.5) * 0.3;
             }
+          });
+          splashes.forEach(splash => {
+            if (!splash.mesh.visible) return;
+            splash.life -= dt;
+            splash.velocityY -= 9.82 * dt;
+            splash.mesh.position.x += splash.velocityX * dt;
+            splash.mesh.position.y += splash.velocityY * dt;
+            splash.mesh.position.z += splash.velocityZ * dt;
+            if (splash.life <= 0 || splash.mesh.position.y < -2.25) splash.mesh.visible = false;
           });
           stepWaveField(waveField, dt);
           const poolPositions = poolGeometry.attributes.position.array;
