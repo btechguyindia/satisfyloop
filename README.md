@@ -6,6 +6,7 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 
 - **9 built-in scenes**: Bouncing Balls & Pegs, Plinko Chimes, Rotating Rings, Domino Chain, Kinetic Sand Flow, Gear & Pendulum Waves, Morphing Shapes, Marble Run, and Waterfall & Pool.
 - **400 animation presets** across 20 subjects, with searchable lighting, speed, gravity, and density treatments.
+- **Cinematic 3D rendering**: all 20 animation-library subjects use real WebGL geometry, perspective, PBR-style materials, environment reflections, soft shadows, and subject-specific motion. 4K exports composite a balanced 1080p 3D render into the selected output size.
 - **Deterministic seeds**: same seed + settings = same simulation.
 - **Procedural audio**: collision-triggered notes mapped to musical scales, synth instrument presets, ambient pad, ASMR clicks/whooshes, master compressor/limiter/reverb.
 - **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.

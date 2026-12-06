@@ -23,7 +23,8 @@ import { generateMetadata } from './youtube/metadata.js';
 import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
-import { ANIMATION_PRESETS, ANIMATION_SUBJECTS, findAnimationPreset } from './scenes/animationPresets.js';
+import { ANIMATION_PRESETS, ANIMATION_SUBJECTS, ANIMATION_SCENE_IDS, findAnimationPreset } from './scenes/animationPresets.js';
+import { CinematicRenderer } from './engine/cinematicRenderer.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
@@ -285,6 +286,8 @@ export default function App() {
   const canvasRef = useRef(null);
   const loopRef = useRef(null);
   const sceneRef = useRef(null);
+  const cinematicRendererRef = useRef(null);
+  const cinematicErrorRef = useRef(false);
   const audioRef = useRef(null);
   const recorderRef = useRef(null);
   const recordTimerRef = useRef(null);
@@ -366,7 +369,9 @@ export default function App() {
     return saved === null ? settings.scene !== 'waterCascade' : saved !== '0';
   });
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
-  const [dimensionMode, setDimensionMode] = useState(() => localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d');
+  const [dimensionMode, setDimensionMode] = useState(() =>
+    ANIMATION_SCENE_IDS.includes(settings.scene) || localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d'
+  );
   const [soundOn, setSoundOn] = useState(true);
 
   const settingsRef = useRef(settings);
@@ -416,6 +421,27 @@ export default function App() {
       palette: PALETTES[nextSettings.palette % PALETTES.length],
     };
     scene.init(nextSettings.seed, config);
+    if (ANIMATION_SCENE_IDS.includes(sceneDef.id)) {
+      try {
+        if (!cinematicRendererRef.current) cinematicRendererRef.current = new CinematicRenderer();
+        cinematicRendererRef.current.setScene({
+          sceneId: sceneDef.id,
+          seed: nextSettings.seed,
+          width: res.width,
+          height: res.height,
+          palette: config.palette,
+          settings: nextSettings,
+        });
+        cinematicErrorRef.current = false;
+      } catch (error) {
+        cinematicRendererRef.current?.dispose();
+        cinematicRendererRef.current = null;
+        if (!cinematicErrorRef.current) {
+          setError(`Realistic 3D renderer unavailable; using the standard scene. ${error?.message || error}`);
+          cinematicErrorRef.current = true;
+        }
+      }
+    }
     bestThumbRef.current = { score: -1, dataUrl: null };
     lastThumbSampleRef.current = 0;
   }, []);
@@ -425,7 +451,23 @@ export default function App() {
     const scene = sceneRef.current;
     if (!canvas || !scene) return;
     const ctx = canvas.getContext('2d');
-    scene.render(ctx, canvas.width, canvas.height, alpha);
+    const activeSceneId = settingsRef.current.scene;
+    const cinematic = cinematicRendererRef.current;
+    let renderedCinematically = false;
+    if (dimensionModeRef.current === '3d' && ANIMATION_SCENE_IDS.includes(activeSceneId) && cinematic?.activeSceneId === activeSceneId) {
+      try {
+        ctx.drawImage(cinematic.render(), 0, 0, canvas.width, canvas.height);
+        renderedCinematically = true;
+      } catch (error) {
+        cinematic.dispose();
+        cinematicRendererRef.current = null;
+        if (!cinematicErrorRef.current) {
+          setError(`Realistic 3D rendering stopped; using the standard scene. ${error?.message || error}`);
+          cinematicErrorRef.current = true;
+        }
+      }
+    }
+    if (!renderedCinematically) scene.render(ctx, canvas.width, canvas.height, alpha);
     // Draw the viral hook into the recorded canvas itself for the first moments.
     const hook = hookOverlayRef.current;
     if (hook.text && recorderRef.current?.isRecording()) {
@@ -468,6 +510,10 @@ export default function App() {
       fps: 60,
       update: (dt, time) => {
         sceneRef.current?.update(dt, time);
+        const sceneId = settingsRef.current.scene;
+        if (dimensionModeRef.current === '3d' && ANIMATION_SCENE_IDS.includes(sceneId) && cinematicRendererRef.current?.activeSceneId === sceneId) {
+          cinematicRendererRef.current.update(dt, time, settingsRef.current);
+        }
       },
       render: (alpha) => {
         renderFrame(alpha);
@@ -519,6 +565,8 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
       loop.stop();
       recorderRef.current?.stop();
+      cinematicRendererRef.current?.dispose();
+      cinematicRendererRef.current = null;
       if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -606,7 +654,7 @@ export default function App() {
       : `Viral idea selected: ${VIRAL_IDEA_MAP[next]?.title || next}`);
   };
   const prepareAnimationSelection = (sceneId) => {
-    const mode = THREE_D_SCENE_OPTIONS.some(scene => scene.id === sceneId) ? '3d' : '2d';
+    const mode = ANIMATION_SCENE_IDS.includes(sceneId) ? '3d' : '2d';
     setDimensionMode(mode);
     dimensionModeRef.current = mode;
     localStorage.setItem('sl_dimension_mode', mode);
@@ -653,8 +701,9 @@ export default function App() {
   const changeDimension = (mode) => {
     if (mode === dimensionMode) return;
     setDimensionMode(mode);
+    dimensionModeRef.current = mode;
     localStorage.setItem('sl_dimension_mode', mode);
-    const ids = mode === '3d' ? THREE_D_SCENE_OPTIONS : [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS];
+    const ids = mode === '3d' ? ANIMATION_SCENE_IDS.map(id => ({ id })) : [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS];
     if (!ids.some(s => s.id === settingsRef.current.scene)) {
       updateSetting('scene', ids[0].id);
       setStatus(mode === '3d' ? '3D mode: pick an animated scene below.' : '2D mode: pick a scene below.');
@@ -1559,6 +1608,7 @@ export default function App() {
         <details className="panel">
           <summary><span className="panel-title">Animation Library <span className="badge">{ANIMATION_PRESETS.length}</span></span></summary>
           <div className="panel-body">
+          <div className="meta" style={{ marginBottom: 8 }}>Library animations use real-time 3D geometry, cinematic lighting, reflective materials, and soft shadows.</div>
           <div className="field">
             <label>Search animations <strong>{matchingAnimations.length} matches</strong></label>
             <input type="text" value={animationQuery} onChange={e => setAnimationQuery(e.target.value)} placeholder="water, marble, sunrise..." aria-label="Search animation library" />

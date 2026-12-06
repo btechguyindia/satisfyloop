@@ -26,6 +26,7 @@ const TREATMENTS = [
 const SUBJECT_SCENES = [...BASE_SCENES, ...VIRAL_SCENES, ...THREE_D_SCENES];
 
 export const ANIMATION_SUBJECTS = SUBJECT_SCENES.map(scene => scene.name);
+export const ANIMATION_SCENE_IDS = SUBJECT_SCENES.map(scene => scene.id);
 
 export const ANIMATION_PRESETS = SUBJECT_SCENES.flatMap(scene =>
   TREATMENTS.map(treatment => ({
