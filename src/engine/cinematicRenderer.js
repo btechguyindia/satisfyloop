@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
 import { createRng } from '../utils/rng.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -57,6 +58,32 @@ function gearGeometry(radius, teeth, thickness) {
   });
 }
 
+function stepWaveField(field, dt) {
+  const { current, previous, next, columns, rows, spacing, speed, damping } = field;
+  const ratio = (speed * dt / spacing) ** 2;
+  const decay = Math.exp(-damping * dt);
+  for (let row = 1; row < rows - 1; row++) {
+    for (let column = 1; column < columns - 1; column++) {
+      const index = row * columns + column;
+      const laplacian = current[index - 1] + current[index + 1]
+        + current[index - columns] + current[index + columns]
+        - 4 * current[index];
+      next[index] = (2 * current[index] - previous[index] + ratio * laplacian) * decay;
+    }
+  }
+  for (let column = 0; column < columns; column++) {
+    next[column] = 0;
+    next[(rows - 1) * columns + column] = 0;
+  }
+  for (let row = 0; row < rows; row++) {
+    next[row * columns] = 0;
+    next[row * columns + columns - 1] = 0;
+  }
+  field.previous = current;
+  field.current = next;
+  field.next = previous;
+}
+
 export class CinematicRenderer {
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -99,6 +126,8 @@ export class CinematicRenderer {
     this.scene.add(this.rimLight);
 
     this.world = null;
+    this.physics = null;
+    this.physicsBodies = [];
     this.environment = null;
     this.activeSceneId = null;
     this.updaters = [];
@@ -130,6 +159,11 @@ export class CinematicRenderer {
     this.scene.add(this.world);
     this.activeSceneId = sceneId;
     this.settings = settings;
+    this.physics = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+    this.physics.solver.iterations = 12;
+    this.physics.defaultContactMaterial.friction = 0.32;
+    this.physics.defaultContactMaterial.restitution = 0.24;
+    this.physicsBodies = [];
     this.rng = createRng(seed);
     this.clock = 0;
     this.updaters = [];
@@ -182,6 +216,38 @@ export class CinematicRenderer {
   addBox(size, color, position, options = {}) {
     const material = this.material(color, options);
     return this.addMesh(new THREE.BoxGeometry(...size), material, position);
+  }
+
+  addPhysicsBody(mesh, shape, { mass = 0, linearDamping = 0.02, angularDamping = 0.08 } = {}) {
+    const body = new CANNON.Body({
+      mass,
+      shape,
+      position: new CANNON.Vec3(mesh.position.x, mesh.position.y, mesh.position.z),
+      quaternion: new CANNON.Quaternion(mesh.quaternion.x, mesh.quaternion.y, mesh.quaternion.z, mesh.quaternion.w),
+      linearDamping,
+      angularDamping,
+      allowSleep: false,
+    });
+    this.physics.addBody(body);
+    this.physicsBodies.push({ body, mesh });
+    return body;
+  }
+
+  addPhysicsSphere(mesh, radius, mass, options = {}) {
+    return this.addPhysicsBody(mesh, new CANNON.Sphere(radius), { mass, ...options });
+  }
+
+  addPhysicsBox(mesh, size, mass = 0, options = {}) {
+    return this.addPhysicsBody(
+      mesh,
+      new CANNON.Box(new CANNON.Vec3(size[0] / 2, size[1] / 2, size[2] / 2)),
+      { mass, ...options }
+    );
+  }
+
+  addPhysicsFloor(y = -2.72, width = 8, depth = 2) {
+    const floor = this.addBox([width, 0.16, depth], '#101722', [0, y, 0], { roughness: 0.62 });
+    this.addPhysicsBox(floor, [width, 0.16, depth]);
   }
 
   addTorus(radius, tube, color, position, options = {}) {
@@ -258,8 +324,10 @@ export class CinematicRenderer {
   addPendulums(count, { xSpacing = 0.52, length = 1.65, y = 1.85, color } = {}) {
     const pendulums = [];
     for (let i = 0; i < count; i++) {
+      const angle = (i % 2 ? -1 : 1) * (0.18 + this.rng() * 0.2);
       const pivot = new THREE.Group();
       pivot.position.set((i - (count - 1) / 2) * xSpacing, y, 0);
+      pivot.rotation.z = angle;
       this.world.add(pivot);
       const rod = this.addMesh(
         new THREE.CylinderGeometry(0.035, 0.055, length, 14),
@@ -269,29 +337,90 @@ export class CinematicRenderer {
       );
       rod.castShadow = true;
       this.addMesh(
-        new THREE.SphereGeometry(0.22, 32, 24),
+        new THREE.SphereGeometry(0.18, 32, 24),
         this.material(this.colors[i % this.colors.length], { metalness: 0.35, roughness: 0.18 }),
         [0, -length, 0],
         pivot
       );
-      pendulums.push({ pivot, phase: i * 0.21, frequency: 1.05 + i * 0.025 });
+      pendulums.push({ pivot, length, angle, velocity: 0.05 + this.rng() * 0.05, touching: false });
     }
     return pendulums;
+  }
+
+  updatePendulums(pendulums, dt) {
+    const gravity = Math.abs(this.physics?.gravity.y || 9.82);
+    for (const pendulum of pendulums) {
+      const acceleration = -(gravity / pendulum.length) * Math.sin(pendulum.angle) - 0.025 * pendulum.velocity;
+      pendulum.velocity += acceleration * dt;
+      pendulum.angle += pendulum.velocity * dt;
+      pendulum.pivot.rotation.z = pendulum.angle;
+    }
+    for (let i = 0; i < pendulums.length - 1; i++) {
+      const left = pendulums[i];
+      const right = pendulums[i + 1];
+      const leftX = left.pivot.position.x + Math.sin(left.angle) * left.length;
+      const leftY = left.pivot.position.y - Math.cos(left.angle) * left.length;
+      const rightX = right.pivot.position.x + Math.sin(right.angle) * right.length;
+      const rightY = right.pivot.position.y - Math.cos(right.angle) * right.length;
+      const distance = Math.hypot(rightX - leftX, rightY - leftY);
+      if (distance < 0.37 && !left.touching) {
+        const incoming = left.velocity;
+        left.velocity = right.velocity * 0.88;
+        right.velocity = incoming * 0.88;
+        left.touching = true;
+      } else if (distance > 0.44) {
+        left.touching = false;
+      }
+    }
+  }
+
+  updateOrbitals(orbits, dt, settings, gravitationalParameter = 4) {
+    const step = dt * clamp(Number(settings.speed) || 1, 0.5, 1.8);
+    for (const orbit of orbits) {
+      let radius = Math.hypot(orbit.x, orbit.y, orbit.z);
+      if (radius < 0.45 || radius > 3.8) {
+        radius = 0.8 + this.rng() * 2.2;
+        const angle = this.rng() * Math.PI * 2;
+        orbit.x = Math.cos(angle) * radius;
+        orbit.y = (this.rng() - 0.5) * 0.45;
+        orbit.z = Math.sin(angle) * radius;
+        const speed = Math.sqrt(gravitationalParameter / radius);
+        orbit.vx = -Math.sin(angle) * speed;
+        orbit.vy = 0;
+        orbit.vz = Math.cos(angle) * speed;
+      }
+      const inverseCube = 1 / (radius * radius * radius);
+      orbit.vx -= gravitationalParameter * orbit.x * inverseCube * step;
+      orbit.vy -= gravitationalParameter * orbit.y * inverseCube * step;
+      orbit.vz -= gravitationalParameter * orbit.z * inverseCube * step;
+      orbit.x += orbit.vx * step;
+      orbit.y += orbit.vy * step;
+      orbit.z += orbit.vz * step;
+      orbit.mesh.position.set(orbit.x, orbit.y, orbit.z);
+      orbit.mesh.rotation.x += orbit.vz * step;
+      orbit.mesh.rotation.z -= orbit.vx * step;
+    }
   }
 
   addTrackMarbles(count, curve, radius = 0.17) {
     const marbles = [];
     for (let i = 0; i < count; i++) {
       const mesh = this.addSphere(radius, this.colors[i % this.colors.length], [0, 0, 0], { metalness: 0.55, roughness: 0.12 });
-      marbles.push({ mesh, offset: i / count, phase: this.rng() * Math.PI * 2 });
+      marbles.push({ mesh, progress: i / count, velocity: 0.7 + this.rng() * 0.3 });
     }
-    this.updaters.push((time, _dt, settings) => {
+    this.updaters.push((_time, dt, settings) => {
       for (const marble of marbles) {
-        const progress = (time * 0.065 * (settings.speed || 1) + marble.offset) % 1;
-        const point = curve.getPointAt(progress);
-        marble.mesh.position.copy(point);
-        marble.mesh.position.y += Math.sin(time * 5 + marble.phase) * 0.045;
-        marble.mesh.rotation.x += 0.012;
+        const progress = clamp(marble.progress, 0, 0.999);
+        const tangent = curve.getTangentAt(progress);
+        const acceleration = -Math.abs(this.physics?.gravity.y || 9.82) * tangent.y - 0.08 * marble.velocity;
+        marble.velocity = Math.max(0.35, marble.velocity + acceleration * dt * (settings.speed || 1));
+        marble.progress += marble.velocity * dt * (settings.speed || 1) / curve.getLength();
+        if (marble.progress >= 1) {
+          marble.progress = 0;
+          marble.velocity = 0.7 + this.rng() * 0.3;
+        }
+        marble.mesh.position.copy(curve.getPointAt(marble.progress));
+        marble.mesh.rotation.z += marble.velocity * dt / radius;
       }
     });
   }
@@ -307,18 +436,35 @@ export class CinematicRenderer {
         for (let row = 0; row < 7; row++) {
           for (let col = 0; col <= row; col++) {
             const x = (col - row / 2) * 0.55;
-            this.addMesh(new THREE.SphereGeometry(0.075, 16, 12), pegMaterial, [x, 1.65 - row * 0.48, 0.1]);
+            const peg = this.addMesh(new THREE.SphereGeometry(0.075, 16, 12), pegMaterial, [x, 1.65 - row * 0.48, 0.1]);
+            this.addPhysicsSphere(peg, 0.075, 0);
           }
         }
+        this.addPhysicsFloor();
+        for (const x of [-2.2, 2.2]) {
+          const wall = this.addBox([0.16, 5.4, 1], '#253142', [x, 0, 0.15]);
+          this.addPhysicsBox(wall, [0.16, 5.4, 1]);
+        }
         const balls = Array.from({ length: clamp(Math.round((settings.count || 24) / 4), 4, 10) }, (_, i) => {
-          const mesh = ball((rng() - 0.5) * 1.8, 1, 0.45, 0.24, this.colors[i % this.colors.length], { metalness: 0.5, roughness: 0.12 });
-          return { mesh, phase: rng() * Math.PI * 2, lane: (rng() - 0.5) * 1.7 };
+          const mesh = ball((rng() - 0.5) * 1.4, 2.2 + i * 0.12, 0.35, 0.24, this.colors[i % this.colors.length], { metalness: 0.5, roughness: 0.12 });
+          const body = this.addPhysicsSphere(mesh, 0.24, 0.8, { linearDamping: 0.015, angularDamping: 0.025 });
+          body.velocity.set((rng() - 0.5) * 0.55, -0.35, 0);
+          body.angularVelocity.z = (rng() - 0.5) * 1.4;
+          return { body, settledTime: 0 };
         });
-        this.updaters.push((time, _dt, cfg) => balls.forEach(({ mesh, phase, lane }, i) => {
-          const t = time * (cfg.speed || 1) * (0.8 + (cfg.gravity || 1) * 0.12) + phase;
-          mesh.position.y = -1.8 + Math.abs(Math.sin(t * (1.3 + i * 0.025))) * 3.1;
-          mesh.position.x = lane + Math.sin(t * 0.62) * 0.28;
-          mesh.rotation.x += 0.035;
+        this.updaters.push((_time, dt, cfg) => balls.forEach(({ body }, index) => {
+          if (body.position.y < -2.1 && body.velocity.length() < 0.35) {
+            balls[index].settledTime += dt;
+            if (balls[index].settledTime > 0.8) {
+              body.position.set((rng() - 0.5) * 1.4, 2.2 + rng() * 0.6, 0.35);
+              body.velocity.set((rng() - 0.5) * 0.55 * (cfg.speed || 1), -0.35, 0);
+              body.angularVelocity.set(0, 0, (rng() - 0.5) * 1.4);
+              balls[index].settledTime = 0;
+              body.wakeUp();
+            }
+          } else {
+            balls[index].settledTime = 0;
+          }
         }));
         break;
       }
@@ -327,19 +473,34 @@ export class CinematicRenderer {
         for (let row = 0; row < 8; row++) {
           for (let col = 0; col < 7; col++) {
             const x = (col - 3) * 0.48 + (row % 2 ? 0.24 : 0);
-            ball(x, 1.82 - row * 0.48, -0.23, 0.075, '#e0e8f4', { metalness: 0.9, roughness: 0.14 });
+            const peg = ball(x, 1.82 - row * 0.48, 0.04, 0.075, '#e0e8f4', { metalness: 0.9, roughness: 0.14 });
+            this.addPhysicsSphere(peg, 0.075, 0);
           }
         }
-        for (let i = 0; i < 8; i++) box((i - 3.5) * 0.48, -2.18, -0.2, 0.07, 0.48, 0.18, this.colors[i % this.colors.length]);
-        const marbles = Array.from({ length: clamp(Math.round((settings.count || 24) / 5), 3, 8) }, (_, i) => ({
-          mesh: ball(0, 2.5, 0.2, 0.16, this.colors[i % this.colors.length], { metalness: 0.62, roughness: 0.12 }),
-          phase: rng() * Math.PI * 2,
-        }));
-        this.updaters.push((time, _dt, cfg) => marbles.forEach(({ mesh, phase }, i) => {
-          const fall = (time * (0.17 + i * 0.012) * (cfg.speed || 1) + phase) % 4.3;
-          mesh.position.y = 2.35 - fall;
-          mesh.position.x = Math.sin(fall * 8 + phase) * Math.min(1.35, fall * 0.35);
-          mesh.position.z = 0.18 + Math.sin(fall * 8 + phase) * 0.08;
+        const floor = this.addBox([4.1, 0.14, 0.8], '#20272c', [0, -2.38, -0.1]);
+        this.addPhysicsBox(floor, [4.1, 0.14, 0.8]);
+        for (const x of [-2, 2]) {
+          const wall = this.addBox([0.14, 5.2, 0.8], '#172434', [x, 0, -0.1]);
+          this.addPhysicsBox(wall, [0.14, 5.2, 0.8]);
+        }
+        for (let i = 0; i < 8; i++) {
+          const divider = box((i - 3.5) * 0.48, -2.18, 0.08, 0.07, 0.48, 0.18, this.colors[i % this.colors.length]);
+          this.addPhysicsBox(divider, [0.07, 0.48, 0.18]);
+        }
+        const marbles = Array.from({ length: clamp(Math.round((settings.count || 24) / 5), 3, 8) }, (_, i) => {
+          const mesh = ball((rng() - 0.5) * 0.8, 2.35 + i * 0.38, 0.2, 0.16, this.colors[i % this.colors.length], { metalness: 0.62, roughness: 0.12 });
+          const body = this.addPhysicsSphere(mesh, 0.16, 0.38, { linearDamping: 0.01, angularDamping: 0.02 });
+          body.velocity.set((rng() - 0.5) * 0.28, 0, 0);
+          return { mesh, body };
+        });
+        this.updaters.push((_time, _dt, cfg) => marbles.forEach(({ mesh, body }) => {
+          if (body.position.y < -2.05) {
+            body.position.set((rng() - 0.5) * 0.8, 2.35, 0.2);
+            body.velocity.set((rng() - 0.5) * 0.28 * (cfg.speed || 1), 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+            body.wakeUp();
+            mesh.position.copy(body.position);
+          }
         }));
         break;
       }
@@ -361,27 +522,33 @@ export class CinematicRenderer {
         break;
       }
       case 'dominoChain': {
+        this.addPhysicsFloor(-2.72, 8, 1.5);
         const dominoes = [];
         for (let i = 0; i < 18; i++) {
-          const pivot = new THREE.Group();
           const x = (i - 8.5) * 0.34;
-          pivot.position.set(x, -2.62, 0);
-          this.world.add(pivot);
           const block = this.addMesh(
             new THREE.BoxGeometry(0.22, 0.92, 0.18),
             this.material(this.colors[i % this.colors.length], { metalness: 0.28, roughness: 0.24 }),
-            [0, 0.46, 0],
-            pivot
+            [x, -2.16, 0]
           );
-          block.castShadow = true;
-          dominoes.push({ pivot, index: i });
+          const body = this.addPhysicsBox(block, [0.22, 0.92, 0.18], 0.24, { angularDamping: 0.08 });
+          body.angularFactor.set(0, 0, 1);
+          if (i === 0) body.angularVelocity.z = -2.1 * (settings.speed || 1);
+          dominoes.push(body);
         }
+        let nextReset = 10 / (settings.speed || 1);
         this.updaters.push((time, _dt, cfg) => {
-          const cycle = (time * (cfg.speed || 1) * 0.42) % 8;
-          dominoes.forEach(({ pivot, index }) => {
-            const fall = clamp((cycle - index * 0.16) / 0.38, 0, 1);
-            pivot.rotation.z = -fall * 1.38;
-          });
+          if (time >= nextReset) {
+            dominoes.forEach((body, index) => {
+              body.position.set((index - 8.5) * 0.34, -2.16, 0);
+              body.velocity.set(0, 0, 0);
+              body.quaternion.set(0, 0, 0, 1);
+              body.angularVelocity.set(0, 0, 0);
+              body.wakeUp();
+            });
+            nextReset = time + 10 / (cfg.speed || 1);
+            dominoes[0].angularVelocity.z = -2.1 * (cfg.speed || 1);
+          }
         });
         break;
       }
@@ -389,15 +556,33 @@ export class CinematicRenderer {
         const geometry = new THREE.PlaneGeometry(6.6, 6, 72, 64);
         geometry.rotateX(-Math.PI / 2);
         const base = geometry.attributes.position.array.slice();
+        const waveField = {
+          columns: 73,
+          rows: 65,
+          spacing: 0.091,
+          speed: 1.15,
+          damping: 2.8,
+          current: new Float32Array(73 * 65),
+          previous: new Float32Array(73 * 65),
+          next: new Float32Array(73 * 65),
+        };
         const terrain = this.addMesh(geometry, this.material(this.colors[0], { metalness: 0.04, roughness: 0.93 }), [0, -1.95, 0]);
         terrain.receiveShadow = true;
-        this.updaters.push((time, _dt, cfg) => {
+        let nextGrainImpact = 0;
+        this.updaters.push((time, dt, cfg) => {
+          if (time >= nextGrainImpact) {
+            const column = 2 + Math.floor(rng() * (waveField.columns - 4));
+            const row = 2 + Math.floor(rng() * (waveField.rows - 4));
+            const index = row * waveField.columns + column;
+            const impact = 0.045 + rng() * 0.035;
+            waveField.current[index] += impact;
+            waveField.previous[index] -= impact;
+            nextGrainImpact = time + (0.32 + rng() * 0.55) / (cfg.speed || 1);
+          }
+          stepWaveField(waveField, dt);
           const positions = geometry.attributes.position.array;
-          const phase = time * 0.25 * (cfg.speed || 1);
           for (let i = 0; i < positions.length; i += 3) {
-            const x = base[i];
-            const z = base[i + 2];
-            positions[i + 1] = base[i + 1] + Math.sin(x * 1.4 + phase) * 0.13 + Math.cos(z * 1.15 - phase) * 0.09;
+            positions[i + 1] = base[i + 1] + waveField.current[i / 3];
           }
           geometry.attributes.position.needsUpdate = true;
           geometry.computeVertexNormals();
@@ -423,16 +608,16 @@ export class CinematicRenderer {
             [(i - 1.5) * 1.12, 0.62 + (i % 2) * 0.48, 0]
           );
           gear.rotation.x = 0;
-          gears.push({ gear, direction: i % 2 ? -1 : 1 });
+          gears.push({ gear, direction: i % 2 ? -1 : 1, angularVelocity: 0 });
         }
         const pendulums = this.addPendulums(7, { xSpacing: 0.48, length: 1.55, y: 1.65 });
-        this.updaters.push((time, _dt, cfg) => {
-          gears.forEach(({ gear, direction }, i) => { gear.rotation.z = time * (cfg.speed || 1) * 0.33 * direction; });
-          pendulums.forEach(({ pivot, phase, frequency }, i) => {
-            const coherence = Math.min(1, time * 0.018);
-            const angle = Math.sin(time * frequency * (cfg.speed || 1) + phase * (1 - coherence)) * 0.45;
-            pivot.rotation.z = angle;
+        this.updaters.push((_time, dt, cfg) => {
+          gears.forEach(state => {
+            const target = 0.33 * (cfg.speed || 1) * state.direction;
+            state.angularVelocity += (target - state.angularVelocity) * Math.min(1, dt * 2);
+            state.gear.rotation.z += state.angularVelocity * dt;
           });
+          this.updatePendulums(pendulums, dt);
         });
         break;
       }
@@ -489,22 +674,34 @@ export class CinematicRenderer {
         const poolGeometry = new THREE.PlaneGeometry(7.5, 4.4, 72, 48);
         poolGeometry.rotateX(-Math.PI / 2);
         const poolBase = poolGeometry.attributes.position.array.slice();
+        const waveField = {
+          columns: 73,
+          rows: 49,
+          spacing: 0.095,
+          speed: 1.65,
+          damping: 1.8,
+          current: new Float32Array(73 * 49),
+          previous: new Float32Array(73 * 49),
+          next: new Float32Array(73 * 49),
+        };
         const pool = this.addMesh(poolGeometry, this.material('#087caa', { metalness: 0.42, roughness: 0.1, clearcoat: 1, transparent: true, opacity: 0.92, side: THREE.DoubleSide }), [0, -2.36, 0.25]);
         pool.receiveShadow = true;
         const droplets = Array.from({ length: 42 }, (_, i) => ({
-          mesh: ball((rng() - 0.5) * 3.4, rng() * 3 - 1.2, 0.35 + rng() * 0.35, 0.025 + rng() * 0.035, i % 3 ? '#a7efff' : '#f1fdff', { metalness: 0.04, roughness: 0.04, transparent: true, opacity: 0.84 }),
-          phase: rng() * Math.PI * 2,
-          speed: 1.8 + rng() * 2.2,
+          mesh: ball((rng() - 0.5) * 3.4, 2.3 + rng() * 1.2, 0.35 + rng() * 0.35, 0.025 + rng() * 0.035, i % 3 ? '#a7efff' : '#f1fdff', { metalness: 0.04, roughness: 0.04, transparent: true, opacity: 0.84 }),
+          velocityX: (rng() - 0.5) * 0.7,
+          velocityY: -0.5 - rng() * 1.1,
+          velocityZ: (rng() - 0.5) * 0.3,
         }));
-        const ripples = Array.from({ length: 5 }, (_, i) => {
+        const ripples = Array.from({ length: 8 }, (_, i) => {
           const ripple = this.addMesh(
             new THREE.TorusGeometry(0.18, 0.018, 8, 64),
             new THREE.MeshBasicMaterial({ color: i % 2 ? '#a9efff' : '#4ecdf2', transparent: true, opacity: 0.5 }),
-            [(i - 2) * 0.48, -2.25, 0.5]
+            [0, -2.25, 0.5]
           );
           ripple.rotation.x = Math.PI / 2;
-          return { ripple, phase: i * 1.2 };
+          return { ripple, age: 1.2 };
         });
+        let nextRipple = 0;
         this.updaters.push((time, dt, cfg) => {
           const flow = time * (cfg.speed || 1);
           const sheetPositions = sheetGeometry.attributes.position.array;
@@ -515,26 +712,44 @@ export class CinematicRenderer {
           }
           sheetGeometry.attributes.position.needsUpdate = true;
           sheetGeometry.computeVertexNormals();
+          droplets.forEach(droplet => {
+            const { mesh } = droplet;
+            droplet.velocityY -= 9.82 * (cfg.gravity || 1) * dt;
+            mesh.position.x += droplet.velocityX * dt;
+            mesh.position.y += droplet.velocityY * dt;
+            mesh.position.z += droplet.velocityZ * dt;
+            if (mesh.position.y < -2.12) {
+              const column = clamp(Math.round(((mesh.position.x + 3.75) / 7.5) * 72), 1, 71);
+              const row = clamp(Math.round(((mesh.position.z + 2.2) / 4.4) * 48), 1, 47);
+              const index = row * waveField.columns + column;
+              const impact = Math.min(0.22, 0.06 + Math.abs(droplet.velocityY) * 0.008);
+              waveField.current[index] += impact;
+              waveField.previous[index] -= impact;
+              const ripple = ripples[nextRipple];
+              ripple.age = 0;
+              ripple.ripple.position.set(mesh.position.x, -2.25, mesh.position.z + 0.25);
+              nextRipple = (nextRipple + 1) % ripples.length;
+              mesh.position.y = 2.3 + rng() * 1.2;
+              mesh.position.x = (rng() - 0.5) * 3.4;
+              mesh.position.z = 0.35 + rng() * 0.35;
+              droplet.velocityX = (rng() - 0.5) * 0.7;
+              droplet.velocityY = -0.5 - rng() * 1.1;
+              droplet.velocityZ = (rng() - 0.5) * 0.3;
+            }
+          });
+          stepWaveField(waveField, dt);
           const poolPositions = poolGeometry.attributes.position.array;
-          for (let i = 0; i < poolPositions.length; i += 3) {
-            const x = poolBase[i];
-            const z = poolBase[i + 2];
-            poolPositions[i + 1] = poolBase[i + 1] + Math.sin(x * 2.6 + flow * 1.5) * 0.045 + Math.cos(z * 3.1 - flow * 1.2) * 0.035;
+          for (let i = 0; i < poolBase.length; i += 3) {
+            const vertex = i / 3;
+            poolPositions[i + 1] = poolBase[i + 1] + waveField.current[vertex];
           }
           poolGeometry.attributes.position.needsUpdate = true;
           poolGeometry.computeVertexNormals();
-          droplets.forEach(({ mesh, phase, speed }) => {
-            mesh.position.y -= dt * speed * (cfg.speed || 1);
-            mesh.position.x += Math.sin(flow * 2 + phase) * dt * 0.18;
-            if (mesh.position.y < -2.2) {
-              mesh.position.y = 1.65 + rng() * 0.35;
-              mesh.position.x = (rng() - 0.5) * 3.3;
-            }
-          });
-          ripples.forEach(({ ripple, phase }) => {
-            const pulse = (flow * 0.55 + phase) % 1;
-            ripple.scale.setScalar(0.5 + pulse * 2.8);
-            ripple.material.opacity = 0.45 * (1 - pulse);
+          ripples.forEach(({ ripple, age: currentAge }, i) => {
+            const age = currentAge + dt;
+            ripples[i].age = age;
+            ripple.scale.setScalar(0.45 + age * 2.3);
+            ripple.material.opacity = Math.max(0, 0.48 * (1 - age / 1.1));
           });
         });
         break;
@@ -542,42 +757,58 @@ export class CinematicRenderer {
       case 'viralSoftBody': {
         const hard = ball(-1.05, 1.1, 0.3, 0.72, this.colors[1], { metalness: 0.72, roughness: 0.12 });
         const soft = ball(1.05, 1.1, 0.3, 0.72, this.colors[3], { metalness: 0.12, roughness: 0.24 });
-        box(-1.05, -1.95, 0.2, 1.4, 0.12, 1.25, '#273443', { metalness: 0.55, roughness: 0.26 });
-        box(1.05, -1.95, 0.2, 1.4, 0.12, 1.25, '#273443', { metalness: 0.55, roughness: 0.26 });
-        this.updaters.push((time, _dt, cfg) => {
-          const bounce = Math.abs(Math.sin(time * (cfg.speed || 1) * 1.25));
-          hard.position.y = -1.12 + bounce * 2.6;
-          hard.scale.setScalar(0.72 * (1 - bounce * 0.04));
-          soft.position.y = -1.12 + Math.abs(Math.sin(time * (cfg.speed || 1) * 1.17 + 0.4)) * 2.6;
-          const squash = 1 + (1 - bounce) * 0.14;
-          soft.scale.set(0.72 * squash, 0.72 / squash, 0.72 * squash);
+        const hardPlatform = box(-1.05, -1.95, 0.2, 1.4, 0.12, 1.25, '#273443', { metalness: 0.55, roughness: 0.26 });
+        const softPlatform = box(1.05, -1.95, 0.2, 1.4, 0.12, 1.25, '#273443', { metalness: 0.55, roughness: 0.26 });
+        this.addPhysicsBox(hardPlatform, [1.4, 0.12, 1.25]);
+        this.addPhysicsBox(softPlatform, [1.4, 0.12, 1.25]);
+        const hardBody = this.addPhysicsSphere(hard, 0.72, 1.8, { linearDamping: 0.025, angularDamping: 0.04 });
+        const softBody = this.addPhysicsSphere(soft, 0.72, 1.2, { linearDamping: 0.04, angularDamping: 0.08 });
+        hardBody.velocity.x = -0.25;
+        softBody.velocity.x = 0.25;
+        let softSquash = 0;
+        let lastBounceTime = 0;
+        softBody.addEventListener('collide', () => { softSquash = 0.2; });
+        this.updaters.push((time, dt) => {
+          softSquash *= Math.exp(-7 * dt);
+          const squash = 1 + softSquash;
+          soft.scale.set(0.72 * squash, 0.72 / (squash * squash), 0.72 * squash);
+          if (time - lastBounceTime > 3.5
+            && hardBody.position.y < -0.9
+            && softBody.position.y < -0.9
+            && hardBody.velocity.length() < 0.2
+            && softBody.velocity.length() < 0.2) {
+            hardBody.velocity.y = 3.4;
+            softBody.velocity.y = 3.7;
+            hardBody.wakeUp();
+            softBody.wakeUp();
+            lastBounceTime = time;
+          }
         });
         break;
       }
       case 'viralMultiply': {
-        const particles = Array.from({ length: clamp(Math.round(settings.count || 24), 16, 40) }, (_, i) => ({
-          mesh: ball(0, 0, 0, 0.14, this.colors[i % this.colors.length], { metalness: 0.36, roughness: 0.16 }),
-          angle: rng() * Math.PI * 2,
-          phase: rng() * Math.PI * 2,
-          radius: 0.3 + rng() * 2.25,
-        }));
-        this.updaters.push((time, _dt, cfg) => particles.forEach(({ mesh, angle, phase, radius }, i) => {
-          const burst = 0.5 + 0.5 * Math.sin(time * (cfg.speed || 1) * 0.68 + phase);
-          const orbit = angle + time * (i % 2 ? 0.16 : -0.13);
-          mesh.position.set(Math.cos(orbit) * radius * burst, Math.sin(time * 0.8 + phase) * 1.4, Math.sin(orbit) * radius * burst);
-          mesh.scale.setScalar(0.4 + burst * 0.8);
-        }));
+        ball(0, 0, 0, 0.42, this.colors[2], { metalness: 0.68, roughness: 0.14, glow: 0.12 });
+        const orbits = Array.from({ length: clamp(Math.round(settings.count || 24), 16, 40) }, (_, i) => {
+          const angle = rng() * Math.PI * 2;
+          const radius = 0.65 + rng() * 1.9;
+          const speed = Math.sqrt(4.5 / radius);
+          const mesh = ball(Math.cos(angle) * radius, (rng() - 0.5) * 0.3, Math.sin(angle) * radius, 0.14, this.colors[i % this.colors.length], { metalness: 0.36, roughness: 0.16 });
+          return {
+            mesh,
+            x: mesh.position.x,
+            y: mesh.position.y,
+            z: mesh.position.z,
+            vx: -Math.sin(angle) * speed,
+            vy: 0,
+            vz: Math.cos(angle) * speed,
+          };
+        });
+        this.updaters.push((_time, dt, cfg) => this.updateOrbitals(orbits, dt, cfg, 4.5));
         break;
       }
       case 'viralMetronome': {
         const pendulums = this.addPendulums(11, { xSpacing: 0.38, length: 1.7, y: 1.85 });
-        this.updaters.push((time, _dt, cfg) => {
-          const sync = Math.min(1, time * 0.035);
-          pendulums.forEach(({ pivot, phase, frequency }, i) => {
-            const spread = 1 - sync;
-            pivot.rotation.z = Math.sin(time * frequency * (cfg.speed || 1) + phase * spread) * (0.58 - i * 0.012);
-          });
-        });
+        this.updaters.push((_time, dt) => this.updatePendulums(pendulums, dt));
         break;
       }
       case 'viralMarbleMusic': {
@@ -644,10 +875,16 @@ export class CinematicRenderer {
           rings.push({ ring, offset: i });
         }
         const marble = ball(0, 2, 0.4, 0.22, '#f5fbff', { metalness: 0.68, roughness: 0.1 });
+        const marbleBody = this.addPhysicsSphere(marble, 0.22, 0.45, { linearDamping: 0, angularDamping: 0.02 });
         this.updaters.push((time, _dt, cfg) => {
           rings.forEach(({ ring, offset }) => { ring.position.y = 0.8 - ((time * (cfg.speed || 1) * 0.8 + offset * 0.58) % 7); });
-          marble.position.y = 2.1 - ((time * (cfg.speed || 1) * 1.6) % 4.5);
-          marble.position.x = Math.sin(time * 2.4) * 0.5;
+          if (marbleBody.position.y < -3.2) {
+            marbleBody.position.set((rng() - 0.5) * 0.35, 2.1, 0.4);
+            marbleBody.velocity.set((rng() - 0.5) * 0.45 * (cfg.speed || 1), 0, 0);
+            marbleBody.angularVelocity.set(0, 0, 0);
+            marbleBody.wakeUp();
+            marble.position.copy(marbleBody.position);
+          }
         });
         break;
       }
@@ -657,42 +894,77 @@ export class CinematicRenderer {
           const bar = box((i - 4.5) * 0.44, -1.95, 0, 0.35, 0.12, 0.62, this.colors[i % this.colors.length], { metalness: 0.82, roughness: 0.18 });
           bar.scale.z = 0.6 + (i % 5) * 0.11;
           bars.push(bar);
+          this.addPhysicsBox(bar, [0.35, 0.12, 0.62 * bar.scale.z]);
         }
-        const balls = bars.map((_, i) => ({
-          mesh: ball((i - 4.5) * 0.44, 1.9, 0.25, 0.13, '#effaff', { metalness: 0.58, roughness: 0.1 }),
-          index: i,
-        }));
-        this.updaters.push((time, _dt, cfg) => balls.forEach(({ mesh, index }) => {
-          const phase = (time * (cfg.speed || 1) * 0.8 + index * 0.17) % 3.3;
-          mesh.position.y = 1.9 - phase * 1.1;
-          if (phase > 2.8) mesh.position.y = 1.9;
-          const hit = Math.max(0, 1 - Math.abs(phase - 2.35) * 8);
-          bars[index].position.y = -1.95 - hit * 0.08;
+        const balls = bars.map((_, i) => {
+          const mesh = ball((i - 4.5) * 0.44 + (rng() - 0.5) * 0.2, 1.9, 0.25, 0.13, '#effaff', { metalness: 0.58, roughness: 0.1 });
+          const body = this.addPhysicsSphere(mesh, 0.13, 0.22, { linearDamping: 0.01, angularDamping: 0.04 });
+          body.velocity.x = (rng() - 0.5) * 0.35;
+          return { mesh, body, age: 0 };
+        });
+        this.updaters.push((_time, dt, cfg) => balls.forEach(ballState => {
+          ballState.age += dt;
+          const { mesh, body } = ballState;
+          if (ballState.age > 1.4 / (cfg.speed || 1)) {
+            body.position.set((mesh.position.x + (rng() - 0.5) * 0.28), 1.9, 0.25);
+            body.velocity.set((rng() - 0.5) * 0.35 * (cfg.speed || 1), 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+            ballState.age = 0;
+            body.wakeUp();
+            mesh.position.copy(body.position);
+          }
         }));
         break;
       }
       case 'orbitSpheres': {
-        const orbs = Array.from({ length: clamp(Math.round(settings.count || 24), 12, 32) }, (_, i) => ({
-          mesh: ball(0, 0, 0, 0.18 + rng() * 0.12, this.colors[i % this.colors.length], { metalness: 0.68, roughness: 0.12 }),
-          angle: rng() * Math.PI * 2,
-          radius: 0.8 + rng() * 1.75,
-          phase: rng() * Math.PI * 2,
-        }));
-        this.updaters.push((time, _dt, cfg) => orbs.forEach(({ mesh, angle, radius, phase }, i) => {
-          const a = angle + time * (cfg.speed || 1) * (i % 2 ? -0.18 : 0.18);
-          mesh.position.set(Math.cos(a) * radius, Math.sin(a * 1.4 + phase) * 1.4, Math.sin(a) * radius);
-        }));
+        ball(0, 0, 0, 0.48, '#f7fbff', { metalness: 0.78, roughness: 0.1, glow: 0.1 });
+        const orbs = Array.from({ length: clamp(Math.round(settings.count || 24), 12, 32) }, (_, i) => {
+          const angle = rng() * Math.PI * 2;
+          const radius = 0.8 + rng() * 1.75;
+          const speed = Math.sqrt(4 / radius);
+          const mesh = ball(Math.cos(angle) * radius, (rng() - 0.5) * 0.9, Math.sin(angle) * radius, 0.18 + rng() * 0.12, this.colors[i % this.colors.length], { metalness: 0.68, roughness: 0.12 });
+          return {
+            mesh,
+            x: mesh.position.x,
+            y: mesh.position.y,
+            z: mesh.position.z,
+            vx: -Math.sin(angle) * speed,
+            vy: (rng() - 0.5) * 0.16,
+            vz: Math.cos(angle) * speed,
+          };
+        });
+        this.updaters.push((_time, dt, cfg) => this.updateOrbitals(orbs, dt, cfg, 4));
         break;
       }
       case 'cubeCascade': {
-        const cubes = Array.from({ length: 18 }, (_, i) => ({
-          mesh: this.addBox((rng() - 0.5) * 3.2, 0, (rng() - 0.5) * 2, 0.36, 0.36, 0.36, this.colors[i % this.colors.length], { metalness: 0.48, roughness: 0.2 }),
-          phase: rng() * Math.PI * 2,
-        }));
-        this.updaters.push((time, _dt, cfg) => cubes.forEach(({ mesh, phase }, i) => {
-          const t = time * (cfg.speed || 1) * 0.8 + phase;
-          mesh.position.y = -2.25 + Math.abs(Math.sin(t)) * (2 + (i % 4) * 0.24);
-          mesh.rotation.set(t * 0.7, t * 0.9, t * 0.43);
+        this.addPhysicsFloor(-2.72, 7.2, 4);
+        for (const x of [-3.65, 3.65]) {
+          const wall = this.addBox([0.16, 5.2, 4], '#1b2634', [x, -0.05, 0]);
+          this.addPhysicsBox(wall, [0.16, 5.2, 4]);
+        }
+        const cubes = Array.from({ length: 18 }, (_, i) => {
+          const mesh = this.addBox((rng() - 0.5) * 3.2, 0.3 + rng() * 2.7, (rng() - 0.5) * 2, 0.36, 0.36, 0.36, this.colors[i % this.colors.length], { metalness: 0.48, roughness: 0.2 });
+          const body = this.addPhysicsBox(mesh, [0.36, 0.36, 0.36], 0.42, { linearDamping: 0.02, angularDamping: 0.035 });
+          body.velocity.set((rng() - 0.5) * 0.6, -0.2, (rng() - 0.5) * 0.4);
+          body.angularVelocity.set((rng() - 0.5) * 3, (rng() - 0.5) * 3, (rng() - 0.5) * 3);
+          return { mesh, body, stillTime: 0 };
+        });
+        this.updaters.push((_time, dt, cfg) => cubes.forEach(cube => {
+          const { mesh, body } = cube;
+          if (body.velocity.length() < 0.18) {
+            cube.stillTime += dt;
+          } else {
+            cube.stillTime = 0;
+          }
+          if (cube.stillTime > 1.1) {
+            body.position.set((rng() - 0.5) * 3.2, 1.8 + rng() * 1.5, (rng() - 0.5) * 2);
+            body.velocity.set((rng() - 0.5) * 0.6 * (cfg.speed || 1), -0.2, (rng() - 0.5) * 0.4);
+            body.angularVelocity.set((rng() - 0.5) * 3, (rng() - 0.5) * 3, (rng() - 0.5) * 3);
+            body.quaternion.set(0, 0, 0, 1);
+            cube.stillTime = 0;
+            body.wakeUp();
+            mesh.position.copy(body.position);
+          }
         }));
         break;
       }
@@ -735,11 +1007,20 @@ export class CinematicRenderer {
   update(dt, time, settings = this.settings) {
     this.clock = time;
     const scale = clamp(Number(settings.size) || 1, 0.7, 1.35);
-    this.world.scale.setScalar(scale);
+    this.world.scale.setScalar(this.physicsBodies.length ? 1 : scale);
+    if (this.physics && this.physicsBodies.length) {
+      this.physics.gravity.y = -9.82 * clamp(Number(settings.gravity) || 1, 0.5, 1.5);
+      this.physics.step(dt);
+      for (const { body, mesh } of this.physicsBodies) {
+        mesh.position.set(body.position.x, body.position.y, body.position.z);
+        mesh.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+      }
+    }
     for (const update of this.updaters) update(time, dt, settings);
     if (this.activeSceneId !== 'neonTunnel') {
-      this.camera.position.x = Math.sin(time * 0.12) * 0.12;
-      this.camera.position.y = 2.1 + Math.sin(time * 0.09) * 0.08;
+      this.camera.position.x = Math.sin(time * 0.12) * 0.12 / scale;
+      this.camera.position.y = (2.1 + Math.sin(time * 0.09) * 0.08) / scale;
+      this.camera.position.z = 12.5 / scale;
       this.camera.lookAt(0, -0.15, 0);
     }
   }
@@ -757,5 +1038,7 @@ export class CinematicRenderer {
     this.canvas.height = 1;
     this.activeSceneId = null;
     this.world = null;
+    this.physics = null;
+    this.physicsBodies = [];
   }
 }
