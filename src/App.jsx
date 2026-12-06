@@ -769,6 +769,7 @@ export default function App() {
             const video = await uploadVideo({
               clientId,
               file,
+              durationMs,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
@@ -821,6 +822,7 @@ export default function App() {
             const video = await uploadVideo({
               clientId,
               file,
+              durationMs,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
@@ -1156,7 +1158,19 @@ export default function App() {
     initScene(next);
     hourlyJobRef.current.pendingUpload = true;
     setStatus(`Scheduled video ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.scene} / ${combo.seed}`);
-    setTimeout(() => startRecording(), 400);
+    setTimeout(() => {
+      if (!hourlyJobRef.current.pendingUpload || recorderRef.current?.isRecording()) return;
+      const shortSettings = {
+        ...settingsRef.current,
+        resolution: 'shorts',
+        duration: shortsDuration(settingsRef.current.duration || 30),
+      };
+      settingsRef.current = shortSettings;
+      setSettings(shortSettings);
+      applyResolution(shortSettings.resolution);
+      initScene(shortSettings);
+      startRecording();
+    }, 400);
   };
 
   const stopAutoHourly = (message = 'Scheduled uploads stopped.') => {
@@ -1308,6 +1322,7 @@ export default function App() {
       const video = await uploadVideo({
         clientId: ytClientId,
         file,
+        durationMs: lastRecording.durationMs,
         metadata: withAudioCredit(ytMeta),
         privacyStatus: ytPrivacy,
         madeForKids: ytKids,
