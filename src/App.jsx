@@ -478,9 +478,7 @@ export default function App() {
         || new URLSearchParams(window.location.search).get('autohourly') === '1'
       );
       if (wantsHourly) {
-        const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
-        const overdue = !last || Date.now() - last >= AUTO_COOLDOWN_MS;
-        setTimeout(() => { startAutoHourlyRef.current?.({ force: overdue }); }, 1200);
+        setTimeout(() => { startAutoHourlyRef.current?.(); }, 1200);
       }
     } catch {}
 
@@ -1111,15 +1109,30 @@ export default function App() {
   const runHourlyJob = async ({ force = false } = {}) => {
     if (recorderRef.current?.isRecording() || batchRef.current.active) return;
     if (localStorage.getItem(HOURLY_STOPPED_KEY) === '1') return;
-    // Cross-tab guard: avoid duplicate runs when the scheduler opens multiple tabs.
-    try {
+    const claimRun = () => {
       const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
-      if (!force && Date.now() - last < AUTO_COOLDOWN_MS) {
-        setStatus('Scheduled run skipped: another run happened recently.');
-        return;
-      }
+      if (!force && last && Date.now() - last < AUTO_COOLDOWN_MS) return false;
       localStorage.setItem('sl_hourly_last_run_at', String(Date.now()));
-    } catch {}
+      return true;
+    };
+    let claimed = false;
+    try {
+      if (navigator.locks?.request) {
+        claimed = await navigator.locks.request('satisfyloop-scheduled-upload', { ifAvailable: true }, lock => {
+          return lock ? claimRun() : false;
+        });
+      } else {
+        claimed = claimRun();
+      }
+    } catch (e) {
+      setError(`Could not claim the scheduled upload slot: ${e?.message || e}`);
+      stopAutoHourly('Scheduled uploads stopped because local scheduling state is unavailable.');
+      return;
+    }
+    if (!claimed) {
+      if (!force) setStatus('Scheduled run skipped: another tab already claimed this slot.');
+      return;
+    }
     const runs = readHourlyRuns();
     if (runs.count >= HOURLY_LIMIT) {
       setStatus(`Daily scheduled limit reached (${HOURLY_LIMIT}/${HOURLY_LIMIT}). Resets tomorrow.`);
