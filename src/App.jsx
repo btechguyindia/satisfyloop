@@ -20,7 +20,7 @@ import {
 import { drawHookOverlay, captureHookFrameDataUrl } from './recording/overlay.js';
 import { convertToMp4 } from './recording/ffmpegExport.js';
 import { generateMetadata } from './youtube/metadata.js';
-import { uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
+import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
 
@@ -309,6 +309,8 @@ export default function App() {
   const [ytMeta, setYtMeta] = useState(() => generateMetadata(defaultSettings('seed'), Number(localStorage.getItem('sl_video_number') || '1')));
   const [ytProgress, setYtProgress] = useState(null);
   const [ytStatus, setYtStatus] = useState('');
+  const [ytAuthBusy, setYtAuthBusy] = useState(false);
+  const [ytAuthStatus, setYtAuthStatus] = useState('');
   const [retitleBusy, setRetitleBusy] = useState(false);
   const [retitleStatus, setRetitleStatus] = useState('');
   const [batchCount, setBatchCount] = useState(24);
@@ -1277,6 +1279,21 @@ export default function App() {
     localStorage.setItem('sl_yt_client_id', val);
   };
 
+  const authorizeYouTube = async () => {
+    if (!ytClientId) { setError('Enter a Google OAuth Client ID first.'); return; }
+    setYtAuthBusy(true);
+    setYtAuthStatus('');
+    setError('');
+    try {
+      await getAccessToken(ytClientId);
+      setYtAuthStatus('YouTube upload access authorized in this browser. Google may require you to renew access after it expires.');
+    } catch (e) {
+      setError(`YouTube authorization failed: ${e?.message || e}`);
+    } finally {
+      setYtAuthBusy(false);
+    }
+  };
+
   const handleUpload = async () => {
     if (!lastRecording?.blob) { setError('Record a video first.'); return; }
     if (!ytClientId) { setError('Enter a Google OAuth Client ID in the YouTube panel.'); return; }
@@ -1776,6 +1793,12 @@ export default function App() {
             <label>OAuth Client ID</label>
             <input type="text" value={ytClientId} onChange={e => saveYtClientId(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" aria-label="YouTube OAuth Client ID" />
           </div>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <button className="btn" onClick={authorizeYouTube} disabled={!ytClientId || ytAuthBusy}>
+              {ytAuthBusy ? 'Authorizing…' : 'Authorize YouTube Uploads'}
+            </button>
+          </div>
+          {ytAuthStatus && <div className="notice success" style={{ marginBottom: 8 }}>{ytAuthStatus}</div>}
           <div className="row">
             <div className="field">
               <label>Video # (auto-increment)</label>

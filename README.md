@@ -74,7 +74,7 @@ Run this once from PowerShell in the project folder to register a daily task tha
 powershell -ExecutionPolicy Bypass -File .\scripts\schedule-hourly.ps1
 ```
 
-The task opens `https://btechguyindia.github.io/satisfyloop/?autohourly=1` every 30 minutes. Override the defaults with `-StartTime "06:00"`, `-WindowHours 12`, or `-IntervalMinutes 30`. Keep the Windows user session signed in and the PC awake. Enter your YouTube OAuth Client ID and authorize uploads in the app; Google may require renewed consent after the token expires. YouTube quota or other upload errors pause automation until you restart it in the app.
+The task opens `https://btechguyindia.github.io/satisfyloop/?autohourly=1` every 30 minutes. Override the defaults with `-StartTime "06:00"`, `-WindowHours 12`, or `-IntervalMinutes 30`. Keep the Windows user session signed in and the PC awake. Before the first scheduled run, enter your YouTube OAuth Client ID in the app and click **Authorize YouTube Uploads**. Google access tokens expire, so this cannot grant permanent unattended access; renewed consent may be needed. YouTube quota or other upload errors pause automation until you restart it in the app.
 
 ## Offline behavior
 
