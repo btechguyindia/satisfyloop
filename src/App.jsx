@@ -46,7 +46,9 @@ function fileBaseName(settings) {
 const HOURLY_FLAG_KEY = 'sl_auto_hourly';
 const HOURLY_RUNS_KEY = 'sl_hourly_runs';
 const HOURLY_LIMIT = 24;
-const HOUR_MS = 60 * 60 * 1000;
+const HOURLY_STOPPED_KEY = 'sl_auto_hourly_stopped';
+const AUTO_INTERVAL_MS = 30 * 60 * 1000;
+const AUTO_COOLDOWN_MS = AUTO_INTERVAL_MS - 5 * 60 * 1000;
 const BATCH_STATE_KEY = 'sl_batch_state';
 const BATCH_UPLOADS_KEY = 'sl_batch_uploads';
 
@@ -315,6 +317,7 @@ export default function App() {
   const [thumbQueueCount, setThumbQueueCount] = useState(() => Object.keys(readThumbQueue()).length);
   const [autoHourly, setAutoHourly] = useState(() => {
     try {
+      if (localStorage.getItem(HOURLY_STOPPED_KEY) === '1') return false;
       if (new URLSearchParams(window.location.search).get('autohourly') === '1') return true;
       return localStorage.getItem('sl_auto_hourly') === '1';
     } catch { return false; }
@@ -467,13 +470,16 @@ export default function App() {
     loop.start();
     setYtMeta(generateMetadata(settings, videoNumber, ideaForCurrent()));
 
-    // Auto-resume hourly automation if enabled (persisted or triggered by scheduler URL).
+    // Auto-resume scheduled automation unless an earlier failure explicitly stopped it.
     try {
-      const wantsHourly = localStorage.getItem(HOURLY_FLAG_KEY) === '1'
-        || new URLSearchParams(window.location.search).get('autohourly') === '1';
+      const stopped = localStorage.getItem(HOURLY_STOPPED_KEY) === '1';
+      const wantsHourly = !stopped && (
+        localStorage.getItem(HOURLY_FLAG_KEY) === '1'
+        || new URLSearchParams(window.location.search).get('autohourly') === '1'
+      );
       if (wantsHourly) {
         const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
-        const overdue = !last || Date.now() - last >= 55 * 60 * 1000;
+        const overdue = !last || Date.now() - last >= AUTO_COOLDOWN_MS;
         setTimeout(() => { startAutoHourlyRef.current?.({ force: overdue }); }, 1200);
       }
     } catch {}
@@ -749,13 +755,13 @@ export default function App() {
         autoGenerateRef.current = false;
         saveBlob(blob, fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), saveDirHandleRef.current);
       }
-      // Hourly auto-upload flow
+      // Scheduled auto-upload flow
       if (hourlyJobRef.current.pendingUpload) {
         hourlyJobRef.current.pendingUpload = false;
         const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
         if (clientId) {
           try {
-            setYtStatus('Uploading hourly auto video...');
+            setYtStatus('Uploading scheduled video...');
             setYtProgress(0);
             const file = new File([blob], fileBaseName(settingsRef.current) + '.' + extForMime(mimeType), { type: mimeType || 'video/webm' });
             const meta = withAudioCredit(generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')), ideaForCurrent()));
@@ -771,22 +777,22 @@ export default function App() {
               onProgress: (p) => setYtProgress(p),
             });
             if (video?.id && thumbYt) { const n = queueThumbnail(video.id, thumbYt); if (n) setThumbQueueCount(n); }
-            setYtStatus(`Hourly auto video uploaded${video?.id ? ` (${video.id})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
+            setYtStatus(`Scheduled video uploaded${video?.id ? ` (${video.id})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
             setYtProgress(1);
           } catch (e) {
             if (isUploadLimitExceeded(e)) {
               setYtStatus('');
-              setError('YouTube channel daily upload limit reached. Hourly auto-upload stopped. Try again after the limit resets or verification is approved.');
-              if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
-              localStorage.removeItem(HOURLY_FLAG_KEY);
-              setAutoHourly(false);
+              setError('YouTube channel daily upload limit reached. Scheduled uploads stopped. Try again after the limit resets or verification is approved.');
+              stopAutoHourly('Scheduled uploads stopped after a YouTube upload error.');
             } else {
-              setError(`Hourly upload failed: ${e?.message || e}`);
+              setError(`Scheduled upload failed: ${e?.message || e}`);
               setYtStatus('');
+              stopAutoHourly('Scheduled uploads stopped after an upload error.');
             }
           }
         } else {
-          setStatus('Hourly job recorded. Set YouTube OAuth Client ID to auto-upload.');
+          setError('Scheduled upload stopped: enter a YouTube OAuth Client ID and authorize uploads.');
+          stopAutoHourly('Scheduled uploads stopped because YouTube authorization is missing.');
         }
       }
       // Batch flow
@@ -1104,18 +1110,19 @@ export default function App() {
 
   const runHourlyJob = async ({ force = false } = {}) => {
     if (recorderRef.current?.isRecording() || batchRef.current.active) return;
-    // Cross-tab guard: avoid duplicate hourly runs when scheduler opens multiple tabs.
+    if (localStorage.getItem(HOURLY_STOPPED_KEY) === '1') return;
+    // Cross-tab guard: avoid duplicate runs when the scheduler opens multiple tabs.
     try {
       const last = Number(localStorage.getItem('sl_hourly_last_run_at') || '0');
-      if (!force && Date.now() - last < 55 * 60 * 1000) {
-        setStatus('Hourly job skipped: another run happened recently.');
+      if (!force && Date.now() - last < AUTO_COOLDOWN_MS) {
+        setStatus('Scheduled run skipped: another run happened recently.');
         return;
       }
       localStorage.setItem('sl_hourly_last_run_at', String(Date.now()));
     } catch {}
     const runs = readHourlyRuns();
     if (runs.count >= HOURLY_LIMIT) {
-      setStatus(`Hourly limit reached (${HOURLY_LIMIT}/${HOURLY_LIMIT} today). Resets tomorrow.`);
+      setStatus(`Daily scheduled limit reached (${HOURLY_LIMIT}/${HOURLY_LIMIT}). Resets tomorrow.`);
       return;
     }
     const nextRuns = { date: runs.date, count: runs.count + 1 };
@@ -1133,24 +1140,31 @@ export default function App() {
     applyResolution(next.resolution);
     initScene(next);
     hourlyJobRef.current.pendingUpload = true;
-    setStatus(`Hourly job ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.scene} / ${combo.seed}`);
+    setStatus(`Scheduled video ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.scene} / ${combo.seed}`);
     setTimeout(() => startRecording(), 400);
   };
 
-  const stopAutoHourly = () => {
+  const stopAutoHourly = (message = 'Scheduled uploads stopped.') => {
     if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
     localStorage.removeItem(HOURLY_FLAG_KEY);
+    localStorage.setItem(HOURLY_STOPPED_KEY, '1');
     setAutoHourly(false);
-    setStatus('Auto hourly upload stopped.');
+    setStatus(message);
   };
 
   const startAutoHourly = ({ force = false } = {}) => {
     if (autoHourlyRef.current) return;
+    if (!(ytClientIdRef.current || localStorage.getItem('sl_yt_client_id'))) {
+      setError('Enter your YouTube OAuth Client ID before starting scheduled uploads.');
+      stopAutoHourly('Scheduled uploads paused until YouTube OAuth is configured.');
+      return;
+    }
+    localStorage.removeItem(HOURLY_STOPPED_KEY);
     localStorage.setItem(HOURLY_FLAG_KEY, '1');
     setAutoHourly(true);
-    setStatus(`Auto hourly upload enabled (1/hour, up to ${HOURLY_LIMIT}/day).`);
+    setStatus(`Scheduled uploads enabled (every 30 minutes, up to ${HOURLY_LIMIT}/day).`);
     runHourlyJob({ force });
-    autoHourlyRef.current = setInterval(() => { runHourlyJob(); }, 60 * 60 * 1000);
+    autoHourlyRef.current = setInterval(() => { runHourlyJob(); }, AUTO_INTERVAL_MS);
   };
   startAutoHourlyRef.current = startAutoHourly;
 
@@ -1731,12 +1745,12 @@ export default function App() {
             ))}
           </div>
           <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-            <div className="field"><label>Auto Hourly Upload</label></div>
-            <div className="meta" style={{ marginBottom: 8 }}>Runs daily: 1 random unique short per hour, up to {HOURLY_LIMIT}/day. State is saved, so it resumes after a browser restart. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
+            <div className="field"><label>Auto Scheduled Upload</label></div>
+            <div className="meta" style={{ marginBottom: 8 }}>Runs every 30 minutes, up to {HOURLY_LIMIT} unique Shorts per day. State resumes after a browser restart and pauses after upload errors. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
             <div className="row">
               {!autoHourly
-                ? <button className="btn" onClick={() => startAutoHourly({ force: true })} disabled={recording || batchRef.current.active}>Start Hourly Auto</button>
-                : <button className="btn danger" onClick={stopAutoHourly}>Stop Hourly Auto</button>}
+                ? <button className="btn" onClick={() => startAutoHourly({ force: true })} disabled={recording || batchRef.current.active}>Start Auto Upload</button>
+                : <button className="btn danger" onClick={() => stopAutoHourly()}>Stop Auto Upload</button>}
             </div>
           </div>
           </div>

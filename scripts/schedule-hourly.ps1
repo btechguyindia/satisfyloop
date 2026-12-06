@@ -1,7 +1,12 @@
 param(
   [string]$TaskName = "SatisfyLoopHourlyUpload",
   [string]$Url = "https://btechguyindia.github.io/satisfyloop/?autohourly=1",
-  [string]$Browser = ""
+  [string]$Browser = "",
+  [string]$StartTime = "06:00",
+  [ValidateRange(1, 23)]
+  [int]$WindowHours = 12,
+  [ValidateRange(5, 720)]
+  [int]$IntervalMinutes = 30
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,12 +17,37 @@ if (-not $Browser) {
   if (-not $Browser) { $Browser = "cmd.exe" }
 }
 
-$actionArgs = if ($Browser -like "*cmd.exe") { "/c start `"$Url`"" } else { "`"$Url`"" }
-$action = New-ScheduledTaskAction -Execute $Browser -Argument $actionArgs
+$startTimeOfDay = [TimeSpan]::ParseExact($StartTime, "hh\:mm", [Globalization.CultureInfo]::InvariantCulture)
+$now = Get-Date
+$start = $now.Date.Add($startTimeOfDay)
+if ($start -le $now) { $start = $start.AddDays(1) }
 
-# Daily hourly repetition. Start 5 minutes from now, then repeat every hour indefinitely.
-$start = (Get-Date).AddMinutes(5)
-$trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650)
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopOnIdleEnd -AllowStartIfOnBatteries -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "Open SatisfyLoop hourly for unattended auto upload (1 short/hour, 24/day max)" -Force | Out-Null
-Write-Host "Registered task '$TaskName'. It opens $Url every hour; the app resumes its saved hourly job automatically."
+$actionArgs = if ($Browser -like "*cmd.exe") { '/c start "" "{0}"' -f $Url } else { "`"$Url`"" }
+$action = New-ScheduledTaskAction -Execute $Browser -Argument $actionArgs
+$trigger = New-ScheduledTaskTrigger `
+  -Once `
+  -At $start `
+  -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) `
+  -RepetitionDuration (New-TimeSpan -Hours $WindowHours)
+$settings = New-ScheduledTaskSettingsSet `
+  -StartWhenAvailable `
+  -DontStopOnIdleEnd `
+  -AllowStartIfOnBatteries `
+  -MultipleInstances IgnoreNew
+$principal = New-ScheduledTaskPrincipal `
+  -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) `
+  -LogonType Interactive `
+  -RunLevel Limited
+
+Register-ScheduledTask `
+  -TaskName $TaskName `
+  -Action $action `
+  -Trigger $trigger `
+  -Settings $settings `
+  -Principal $principal `
+  -Description "Open SatisfyLoop every $IntervalMinutes minutes for $WindowHours hours for scheduled Shorts uploads" `
+  -Force | Out-Null
+
+$end = $start.AddHours($WindowHours)
+Write-Host "Registered '$TaskName' for $($start.ToString('yyyy-MM-dd HH:mm')) through $($end.ToString('HH:mm')) local time, every $IntervalMinutes minutes."
+Write-Host "The Windows user must be signed in, the PC awake, and YouTube OAuth authorized."

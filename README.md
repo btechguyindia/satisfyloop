@@ -10,7 +10,7 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.
 - **Responsive UI**: phone/tablet-friendly single-column layout, touch-sized controls, safe-area padding, and no horizontal overflow.
 - **Presets**: 1080p (16:9), 4K (16:9), 1080x1920 Shorts (9:16).
-- **Duration control**: 20–30s recommended for Shorts (default 30s), plus longer options for landscape videos. Batch/hourly automation clamps Shorts to 20–30s.
+- **Duration control**: 20–30s recommended for Shorts (default 30s), plus longer options for landscape videos. Batch and scheduled automation clamp Shorts to 20–30s.
 - **Auto thumbnail**: captures the most interesting frame during recording and exports a 1280×720 YouTube thumbnail.
 - **First-frame hooks**: on-canvas text hooks like “Wait for the ending…” are recorded into the first 1.8 seconds and used on thumbnails.
 - **Custom thumbnails**: choose a JPG/PNG, or let the app use the generated hook frame. `thumbnails.set` uploads it; queued retries handle Shorts that are still processing.
@@ -18,7 +18,7 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Optional MP4 conversion**: in-browser `ffmpeg.wasm` (loaded on demand from CDN).
 - **YouTube upload**: OAuth 2.0 + YouTube Data API v3 resumable upload, with editable metadata templates.
 - **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports, including one-click **Upload 24 Shorts Now**.
-- **Persistent hourly automation**: 1 unique short per hour, up to 24/day, saved in local storage and resumed after browser restarts. The included Windows task opens `?autohourly=1` every hour.
+- **Persistent scheduled automation**: one unique Short every 30 minutes during a 12-hour window (up to 24/day), saved in local storage and resumed after browser restarts. The included Windows task opens `?autohourly=1` on that schedule and pauses after upload errors.
 - **OAuth token caching**: avoids repeated consent prompts until the token expires.
 - **Keyboard shortcuts**: `Space` pause/play, `R` record/stop, `N` new seed.
 
@@ -66,15 +66,15 @@ npm run build
 npm run preview
 ```
 
-### Windows hourly task (optional)
+### Windows scheduled uploads (optional)
 
-Run this once from PowerShell in the project folder to register a daily hourly task that opens the app with automation enabled:
+Run this once from PowerShell in the project folder to register a daily task that opens the app every 30 minutes from 06:00 to 18:00 local time:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\schedule-hourly.ps1
 ```
 
-The task opens `https://btechguyindia.github.io/satisfyloop/?autohourly=1` every hour. Keep this app signed in (login is now remembered in local storage) and enter your YouTube OAuth Client ID once. The app saves its hourly state, catches up if a run was missed, and stops at 24 runs per day.
+The task opens `https://btechguyindia.github.io/satisfyloop/?autohourly=1` every 30 minutes. Override the defaults with `-StartTime "06:00"`, `-WindowHours 12`, or `-IntervalMinutes 30`. Keep the Windows user session signed in and the PC awake. Enter your YouTube OAuth Client ID and authorize uploads in the app; Google may require renewed consent after the token expires. YouTube quota or other upload errors pause automation until you restart it in the app.
 
 ## Offline behavior
 
