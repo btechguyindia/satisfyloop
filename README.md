@@ -18,7 +18,9 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Audio Library support**: download any free YouTube Audio Library track and mix it into the recording locally, or use the copyright-safe **Nostalgia Vibe** synth preset.
 - **Optional MP4 conversion**: in-browser `ffmpeg.wasm` (loaded on demand from CDN).
 - **YouTube upload**: OAuth 2.0 + YouTube Data API v3 resumable upload, with editable metadata templates.
-- **Auto-Generate & Batch mode**: hands-free random video generation and queued multi-seed exports, including one-click **Upload 24 Shorts Now**.
+- **Animation-first generation**: Randomize, batch recording, and scheduled uploads prioritize the 400 animation presets; batches avoid repeating a preset within the batch, and scheduled uploads use unused presets first.
+- **Animation-matched metadata**: generated titles, descriptions, tags, and hooks describe the selected animation instead of an unrelated viral idea.
+- **Auto-Generate & Batch mode**: hands-free random animation generation and queued preset exports, including one-click **Upload 24 Shorts Now**.
 - **Persistent scheduled automation**: one unique Short every 30 minutes during a 12-hour window (up to 24/day), saved in local storage and resumed after browser restarts. The included Windows task opens `?autohourly=1` on that schedule and pauses after upload errors.
 - **OAuth token caching**: avoids repeated consent prompts until the token expires.
 - **Keyboard shortcuts**: `Space` pause/play, `R` record/stop, `N` new seed.

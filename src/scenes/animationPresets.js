@@ -44,3 +44,11 @@ export const ANIMATION_PRESETS = SUBJECT_SCENES.flatMap(scene =>
     },
   }))
 );
+
+export function findAnimationPreset(settings) {
+  if (!settings) return null;
+  return ANIMATION_PRESETS.find(preset =>
+    preset.settings.scene === settings.scene
+    && preset.settings.seed === settings.seed
+  ) || null;
+}

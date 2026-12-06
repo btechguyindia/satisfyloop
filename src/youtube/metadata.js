@@ -1,4 +1,5 @@
 import { SCENE_MAP } from '../scenes/index.js';
+import { findAnimationPreset } from '../scenes/animationPresets.js';
 import { PALETTES } from '../utils/palettes.js';
 import { SCALES } from '../utils/scales.js';
 import { ideaTitle, ideaTags, ideaDescription, ideaHook } from '../ideas/viralIdeas.js';
@@ -10,6 +11,42 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
   const isShort = settings.resolution === 'shorts';
   const durationLabel = settings.duration >= 60 ? `${Math.round(settings.duration / 60)} min` : `${settings.duration}s`;
   const num = Math.max(1, Number(videoNumber) || 1);
+
+  const animationPreset = findAnimationPreset(settings);
+  if (animationPreset || settings.scene === 'waterCascade') {
+    const subject = animationPreset?.subject || scene?.name || 'Satisfying animation';
+    const presetName = animationPreset?.name || subject;
+    const treatment = animationPreset ? presetName.replace(`${subject} — `, '') : '';
+    const title = `${subject}: ${treatment || 'Satisfying Flow'} | Oddly Satisfying${isShort ? ' #Shorts' : ''}`;
+    const tags = [
+      subject.toLowerCase(),
+      presetName.toLowerCase(),
+      'oddly satisfying',
+      'satisfying animation',
+      'procedural animation',
+      'relaxing visuals',
+      isShort ? 'youtube shorts' : '',
+    ].filter(Boolean);
+    const description = [
+      `${subject} — ${scene?.description || 'A relaxing, procedural animation rendered in real time.'}`,
+      ...(animationPreset ? [`Animation: ${presetName}.`] : []),
+      '',
+      `${isShort ? 'Short' : 'Video'} ${num} · ${durationLabel}`,
+      `Palette: ${palette?.name || 'Rainbow'}`,
+      `Resolution: ${settings.resolution}`,
+      '',
+      'Created with SatisfyLoop using real-time procedural graphics.',
+      '',
+      isShort ? '#Shorts #OddlySatisfying #Satisfying' : '#OddlySatisfying #Satisfying #Relaxing',
+    ].join('\n');
+
+    return {
+      title: title.slice(0, 100),
+      description: description.slice(0, 5000),
+      tags: tags.slice(0, 30),
+      hook: `${subject.toUpperCase()} IN MOTION`.slice(0, 90),
+    };
+  }
 
   const ideaContext = {
     ...settings,

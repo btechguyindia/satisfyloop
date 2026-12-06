@@ -23,7 +23,7 @@ import { generateMetadata } from './youtube/metadata.js';
 import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
-import { ANIMATION_PRESETS, ANIMATION_SUBJECTS } from './scenes/animationPresets.js';
+import { ANIMATION_PRESETS, ANIMATION_SUBJECTS, findAnimationPreset } from './scenes/animationPresets.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
@@ -66,6 +66,18 @@ function saveBatchUpload(key, data) {
 }
 function batchItemKey(item) {
   return `${item.scene}|${item.palette}|${item.seed}`;
+}
+function shuffleAnimationPresets() {
+  const presets = [...ANIMATION_PRESETS];
+  for (let i = presets.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [presets[i], presets[j]] = [presets[j], presets[i]];
+  }
+  return presets;
+}
+function batchAnimationSettings(item) {
+  const preset = ANIMATION_PRESETS.find(candidate => candidate.id === item?.presetId);
+  return preset?.settings || { seed: item.seed, scene: item.scene, palette: item.palette };
 }
 function saveBatchState(state) {
   try { localStorage.setItem(BATCH_STATE_KEY, JSON.stringify(state)); }
@@ -564,6 +576,11 @@ export default function App() {
   const ideaForCurrent = () => resolveIdea(viralIdeaIdRef.current, settingsRef.current.seed, viralCategoryRef.current);
   const hookForSettings = (s) => {
     if (s.hookEnabled === false) return '';
+    if (String(s.hookText || '').trim()) return String(s.hookText).trim().slice(0, 90);
+    const animationPreset = findAnimationPreset(s);
+    if (animationPreset || s.scene === 'waterCascade') {
+      return `${(animationPreset?.subject || getScene(s.scene).name).toUpperCase()} IN MOTION`.slice(0, 90);
+    }
     const idea = ideaForSettings(s);
     return ideaHook(idea, {
       ...s,
@@ -588,14 +605,19 @@ export default function App() {
       ? 'Viral ideas: auto (fresh idea for each video).'
       : `Viral idea selected: ${VIRAL_IDEA_MAP[next]?.title || next}`);
   };
-  const selectAnimationPreset = (preset) => {
-    const is3d = THREE_D_SCENE_OPTIONS.some(scene => scene.id === preset.settings.scene);
-    setDimensionMode(is3d ? '3d' : '2d');
-    localStorage.setItem('sl_dimension_mode', is3d ? '3d' : '2d');
-    if (matchSceneToIdea) {
+  const prepareAnimationSelection = (sceneId) => {
+    const mode = THREE_D_SCENE_OPTIONS.some(scene => scene.id === sceneId) ? '3d' : '2d';
+    setDimensionMode(mode);
+    dimensionModeRef.current = mode;
+    localStorage.setItem('sl_dimension_mode', mode);
+    if (matchSceneRef.current) {
       setMatchSceneToIdea(false);
+      matchSceneRef.current = false;
       localStorage.setItem('sl_match_scene_idea', '0');
     }
+  };
+  const selectAnimationPreset = (preset) => {
+    prepareAnimationSelection(preset.settings.scene);
     if (viralIdeaId !== 'auto') selectViralIdea('auto');
     const next = { ...settingsRef.current, ...preset.settings };
     settingsRef.current = next;
@@ -692,24 +714,20 @@ export default function App() {
 
   const randomize = useCallback(() => {
     const rng = createRng(randomSeedString());
-    const allSceneIds = [...BASE_SCENE_OPTIONS.map(s => s.id), ...VIRAL_SCENE_OPTIONS.map(s => s.id), ...THREE_D_SCENE_OPTIONS.map(s => s.id), ...TREND_SCENE_OPTIONS.map(s => s.id)];
-    const scene = rng.pick(allSceneIds);
-    const palette = Math.floor(rng() * PALETTES.length);
+    const preset = rng.pick(ANIMATION_PRESETS);
     const scale = rng.pick(Object.keys(SCALES));
     const root = rng.pick(Object.keys(ROOT_NOTES));
     const instrument = rng.pick(INSTRUMENTS);
     const bpm = rng.pick([60, 72, 80, 90, 100, 110, 120]);
     const next = {
       ...settingsRef.current,
-      seed: randomSeedString(),
-      scene, palette, scale, root, instrument, bpm,
-      speed: Number((0.7 + rng() * 0.8).toFixed(2)),
-      gravity: Number((0.7 + rng() * 0.8).toFixed(2)),
-      count: Math.floor(12 + rng() * 36),
-      size: Number((0.7 + rng() * 0.8).toFixed(2)),
+      ...preset.settings,
+      palette: preset.settings.palette,
+      scale, root, instrument, bpm,
     };
+    prepareAnimationSelection(next.scene);
     setSettings(next);
-    setStatus('Randomized settings.');
+    setStatus(`Randomized animation: ${preset.name}.`);
     return next;
   }, []);
 
@@ -1003,16 +1021,18 @@ export default function App() {
         saveDirHandleRef.current = await pickSaveDirectory();
       }
     } catch {}
-    const allSceneIds = [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
     const uploads = readBatchUploads();
+    const presetOrder = shuffleAnimationPresets();
+    const freshPresets = presetOrder.filter(preset => !uploads[batchItemKey(preset.settings)]?.videoId);
+    const orderedPresets = [...freshPresets, ...presetOrder.filter(preset => uploads[batchItemKey(preset.settings)]?.videoId)];
     const items = Array.from({ length: n }, (_, i) => {
-      const seed = randomSeedString();
-      const scene = allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene;
-      const palette = Math.floor(Math.random() * PALETTES.length);
-      const key = `${scene}|${palette}|${seed}`;
+      const preset = orderedPresets[i % orderedPresets.length];
+      const key = batchItemKey(preset.settings);
       const prev = uploads[key];
       return {
-        seed, scene, palette,
+        ...preset.settings,
+        presetId: preset.id,
+        presetName: preset.name,
         status: i === 0 ? 'active' : 'queued',
         file: prev?.file || '',
         videoId: prev?.videoId || '',
@@ -1034,12 +1054,11 @@ export default function App() {
     persistBatchState({ active: true, index: startIdx, items });
     const nextSettings = {
       ...settingsRef.current,
-      seed: items[startIdx].seed,
-      scene: items[startIdx].scene,
-      palette: items[startIdx].palette,
+      ...batchAnimationSettings(items[startIdx]),
       resolution: 'shorts',
       duration: shortsDuration(settingsRef.current.duration || 30),
     };
+    prepareAnimationSelection(nextSettings.scene);
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
     applyResolution(nextSettings.resolution);
@@ -1076,12 +1095,11 @@ export default function App() {
     persistBatchState({ active: true, index: idx, items });
     const nextSettings = {
       ...settingsRef.current,
-      seed: items[idx].seed,
-      scene: items[idx].scene || settingsRef.current.scene,
-      palette: items[idx].palette ?? settingsRef.current.palette,
+      ...batchAnimationSettings(items[idx]),
       resolution: 'shorts',
       duration: shortsDuration(settingsRef.current.duration || 30),
     };
+    prepareAnimationSelection(nextSettings.scene);
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
     applyResolution(nextSettings.resolution);
@@ -1118,6 +1136,16 @@ export default function App() {
   };
 
   const pickUniqueCombo = () => {
+    for (const preset of shuffleAnimationPresets()) {
+      const settings = preset.settings;
+      const key = batchItemKey(settings);
+      if (usedCombosRef.current.has(key)) continue;
+      usedCombosRef.current.add(key);
+      const arr = Array.from(usedCombosRef.current).slice(-2000);
+      usedCombosRef.current = new Set(arr);
+      localStorage.setItem('sl_used_combos', JSON.stringify(arr));
+      return { settings, key, presetId: preset.id, name: preset.name };
+    }
     const allSceneIds = [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS, ...TREND_SCENE_OPTIONS, ...(typeof THREE_D_SCENE_OPTIONS !== 'undefined' ? THREE_D_SCENE_OPTIONS : [])].map(s => s.id);
     for (let i = 0; i < 200; i++) {
       const scene = allSceneIds[Math.floor(Math.random() * allSceneIds.length)] || settingsRef.current.scene;
@@ -1129,11 +1157,11 @@ export default function App() {
         const arr = Array.from(usedCombosRef.current).slice(-2000);
         usedCombosRef.current = new Set(arr);
         localStorage.setItem('sl_used_combos', JSON.stringify(arr));
-        return { scene, palette, seed, key };
+        return { settings: { scene, palette, seed }, key, name: getScene(scene).name };
       }
     }
     const fallback = { scene: settingsRef.current.scene, palette: Math.floor(Math.random() * PALETTES.length), seed: randomSeedString() };
-    return { ...fallback, key: `${fallback.scene}|${fallback.palette}|${fallback.seed}` };
+    return { settings: fallback, key: `${fallback.scene}|${fallback.palette}|${fallback.seed}`, name: getScene(fallback.scene).name };
   };
 
   const runHourlyJob = async ({ force = false } = {}) => {
@@ -1174,16 +1202,17 @@ export default function App() {
     const combo = pickUniqueCombo();
     const next = {
       ...settingsRef.current,
-      ...combo,
+      ...combo.settings,
       resolution: 'shorts',
       duration: shortsDuration(settingsRef.current.duration || 30),
     };
+    prepareAnimationSelection(next.scene);
     settingsRef.current = next;
     setSettings(next);
     applyResolution(next.resolution);
     initScene(next);
     hourlyJobRef.current.pendingUpload = true;
-    setStatus(`Scheduled video ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.scene} / ${combo.seed}`);
+    setStatus(`Scheduled video ${nextRuns.count}/${HOURLY_LIMIT}: ${combo.name} / ${combo.settings.seed}`);
     setTimeout(() => {
       if (!hourlyJobRef.current.pendingUpload || recorderRef.current?.isRecording()) return;
       const shortSettings = {
@@ -1851,15 +1880,15 @@ export default function App() {
               </div>
             );
           })()}
-          <div className="meta" style={{ marginBottom: 10 }}>Records up to 50 unique shorts (20–30s each) with viral hooks, custom thumbnails, and downloaded Audio Library tracks if loaded. If YouTube OAuth is configured it also uploads; on <code>uploadLimitExceeded</code> it saves pending items for resume.</div>
+          <div className="meta" style={{ marginBottom: 10 }}>Records up to 50 unique animation presets as Shorts (20–30s each), with animation-matched hooks and metadata. If YouTube OAuth is configured it also uploads; on <code>uploadLimitExceeded</code> it saves pending items for resume.</div>
           <div className="batch-list">
             {batchItems.map((it, i) => (
-              <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.seed} <span>{it.status}{it.videoId ? ` · ${it.videoId}` : ''}</span></div>
+              <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.presetName || it.seed} <span>{it.status}{it.videoId ? ` · ${it.videoId}` : ''}</span></div>
             ))}
           </div>
           <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
             <div className="field"><label>Auto Scheduled Upload</label></div>
-            <div className="meta" style={{ marginBottom: 8 }}>Runs every 30 minutes, up to {HOURLY_LIMIT} unique Shorts per day. State resumes after a browser restart and pauses after upload errors. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
+            <div className="meta" style={{ marginBottom: 8 }}>Runs every 30 minutes, prioritizing unused animation presets, up to {HOURLY_LIMIT} Shorts per day. State resumes after a browser restart and pauses after upload errors. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
             <div className="row">
               {!autoHourly
                 ? <button className="btn" onClick={() => startAutoHourly({ force: true })} disabled={recording || batchRef.current.active}>Start Auto Upload</button>
