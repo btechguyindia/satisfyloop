@@ -1537,8 +1537,11 @@ export default function App() {
       <main className="preview-pane">
         <div className="header">
           <div className="brand">
-            <h1>SatisfyLoop</h1>
-            <span>Oddly satisfying, generated in code</span>
+            <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+            <div className="brand-copy">
+              <h1>SatisfyLoop</h1>
+              <span>Procedural motion studio</span>
+            </div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <div className="mode-toggle" role="group" aria-label="Dimension mode">
@@ -1554,8 +1557,23 @@ export default function App() {
           </div>
         </div>
 
+        <div className="stage-topline">
+          <div>
+            <span className="eyebrow"><span className="live-dot" /> LIVE MOTION / 01</span>
+            <h2>{SCENE_MAP_NAME(settings.scene)}</h2>
+          </div>
+          <div className="stage-detail">
+            <span>{dimensionMode === '3d' ? 'CINEMATIC 3D' : 'GENERATIVE 2D'}</span>
+            <span>{settings.duration}s LOOP</span>
+          </div>
+        </div>
+
         <div className="canvas-wrap" aria-label="Animation preview">
           <canvas ref={canvasRef} width={res.width} height={res.height} />
+          <div className="preview-stamp" aria-hidden="true">
+            <span className="stamp-mark">S</span>
+            <span>LIVE<br />RENDER</span>
+          </div>
           {recording && (
             <div className="canvas-overlay">
               <span className="rec-dot" aria-hidden="true"></span>
@@ -1605,10 +1623,17 @@ export default function App() {
       </main>
 
       <aside className="sidebar" aria-label="Controls">
-        <details className="panel">
+        <div className="sidebar-heading">
+          <div>
+            <span className="eyebrow">THE WORKSHOP</span>
+            <h2>Shape your loop</h2>
+          </div>
+          <span className="sidebar-count">400</span>
+        </div>
+        <details className="panel" open>
           <summary><span className="panel-title">Animation Library <span className="badge">{ANIMATION_PRESETS.length}</span></span></summary>
           <div className="panel-body">
-          <div className="meta" style={{ marginBottom: 8 }}>Library animations use real-time 3D geometry, cinematic lighting, reflective materials, and soft shadows.</div>
+          <div className="meta library-intro">Find a motion that feels made for your next loop.</div>
           <div className="field">
             <label>Search animations <strong>{matchingAnimations.length} matches</strong></label>
             <input type="text" value={animationQuery} onChange={e => setAnimationQuery(e.target.value)} placeholder="water, marble, sunrise..." aria-label="Search animation library" />
@@ -1623,10 +1648,11 @@ export default function App() {
             {visibleAnimations.map(preset => (
               <button
                 key={preset.id}
-                className={`scene-card ${settings.scene === preset.settings.scene && settings.seed === preset.settings.seed ? 'active' : ''}`}
+                className={`scene-card scene-card--${preset.settings.scene} ${settings.scene === preset.settings.scene && settings.seed === preset.settings.seed ? 'active' : ''}`}
                 onClick={() => selectAnimationPreset(preset)}
                 aria-pressed={settings.scene === preset.settings.scene && settings.seed === preset.settings.seed}
               >
+                <span className="scene-card-art" aria-hidden="true"><i /></span>
                 {preset.name}
                 <small>{preset.description}</small>
               </button>
@@ -1641,7 +1667,8 @@ export default function App() {
           <div className="panel-body">
           <div className="scene-grid">
             {BASE_SCENE_OPTIONS.map(s => (
-              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+              <button key={s.id} className={`scene-card scene-card--${s.id} ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+                <span className="scene-card-art" aria-hidden="true"><i /></span>
                 {s.name}
                 <small>{s.description}</small>
               </button>
@@ -1655,7 +1682,8 @@ export default function App() {
           <div className="panel-body">
           <div className="scene-grid">
             {VIRAL_SCENE_OPTIONS.map(s => (
-              <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+              <button key={s.id} className={`scene-card scene-card--${s.id} ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+                <span className="scene-card-art" aria-hidden="true"><i /></span>
                 {s.name}
                 <small>{s.description}</small>
               </button>
@@ -1670,7 +1698,8 @@ export default function App() {
           <div className="panel-body">
           <div className="scene-grid">
             {THREE_D_SCENE_OPTIONS.map(s => (
-              <button key={s.id} className={`scene-card scene-3d ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '3d') changeDimension('3d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+              <button key={s.id} className={`scene-card scene-3d scene-card--${s.id} ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '3d') changeDimension('3d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
+                <span className="scene-card-art" aria-hidden="true"><i /></span>
                 {s.name}
                 <small>{s.description}</small>
               </button>
@@ -1910,7 +1939,7 @@ export default function App() {
           </div>
         </details>
 
-        <details className="panel" open>
+        <details className="panel">
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
@@ -1948,7 +1977,7 @@ export default function App() {
           </div>
         </details>
 
-        <details className="panel" open>
+        <details className="panel">
           <summary><span className="panel-title">YouTube Upload</span></summary>
           <div className="panel-body">
           <div className="field">
