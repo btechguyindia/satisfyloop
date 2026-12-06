@@ -34,7 +34,7 @@ export const TEMPOS = [60, 72, 80, 90, 100, 110, 120];
 export function defaultSettings(seed) {
   return {
     seed: seed || 'satisfyloop',
-    scene: 'bouncingBalls',
+    scene: 'waterCascade',
     palette: 0,
     resolution: 'shorts',
     duration: 30,

@@ -6,6 +6,7 @@ import { kineticSand } from './KineticSand.js';
 import { gearPendulum } from './GearPendulum.js';
 import { morphingShapes } from './MorphingShapes.js';
 import { marbleRun } from './MarbleRun.js';
+import { waterCascade } from './WaterCascade.js';
 import { TREND_VARIANTS } from './trendCatalog.js';
 import { createTrendScene } from './TrendScene.js';
 import { THREE_D_SCENES } from './ThreeDScenes.js';
@@ -20,6 +21,7 @@ export const BASE_SCENES = [
   gearPendulum,
   morphingShapes,
   marbleRun,
+  waterCascade,
 ];
 
 export const TREND_SCENES = TREND_VARIANTS.map(v => createTrendScene(v));

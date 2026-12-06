@@ -346,7 +346,10 @@ export default function App() {
   const [viralIdeaId, setViralIdeaId] = useState(() => localStorage.getItem('sl_viral_idea_id') || 'auto');
   const [viralCategory, setViralCategory] = useState('All');
   const [viralQuery, setViralQuery] = useState('');
-  const [matchSceneToIdea, setMatchSceneToIdea] = useState(() => localStorage.getItem('sl_match_scene_idea') !== '0');
+  const [matchSceneToIdea, setMatchSceneToIdea] = useState(() => {
+    const saved = localStorage.getItem('sl_match_scene_idea');
+    return saved === null ? settings.scene !== 'waterCascade' : saved !== '0';
+  });
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
   const [dimensionMode, setDimensionMode] = useState(() => localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d');
   const [soundOn, setSoundOn] = useState(true);
