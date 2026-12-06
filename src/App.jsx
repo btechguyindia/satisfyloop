@@ -1648,7 +1648,7 @@ export default function App() {
             {visibleAnimations.map(preset => (
               <button
                 key={preset.id}
-                className={`scene-card scene-card--${preset.settings.scene} ${settings.scene === preset.settings.scene && settings.seed === preset.settings.seed ? 'active' : ''}`}
+                className={`scene-card scene-card--${preset.settings.scene} scene-treatment--${preset.id.slice(preset.settings.scene.length + 1)} ${settings.scene === preset.settings.scene && settings.seed === preset.settings.seed ? 'active' : ''}`}
                 onClick={() => selectAnimationPreset(preset)}
                 aria-pressed={settings.scene === preset.settings.scene && settings.seed === preset.settings.seed}
               >
