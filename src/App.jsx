@@ -1064,7 +1064,11 @@ export default function App() {
   };
 
   const startBatch = async (countArg) => {
-    const n = Math.max(1, Math.min(50, Number(countArg ?? batchCount) || 1));
+    const n = Number(countArg ?? batchCount);
+    if (!Number.isInteger(n) || n < 1 || n > 50) {
+      setError('Enter a whole number between 1 and 50 for Batch count.');
+      return;
+    }
     try {
       if (!saveDirHandleRef.current && window.showDirectoryPicker) {
         saveDirHandleRef.current = await pickSaveDirectory();
@@ -1943,7 +1947,7 @@ export default function App() {
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
-            <input type="number" min="1" max="50" value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+            <input type="number" min="1" max="50" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
             {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
           <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save 50 Shorts</button>
