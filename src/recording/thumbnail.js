@@ -1,5 +1,7 @@
 import { drawHookOverlay } from './overlay.js';
 
+const scoreCanvases = new WeakMap();
+
 export function captureThumbnail(canvas, type = 'image/png', quality = 0.92) {
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), type, quality);
@@ -23,9 +25,16 @@ export function canvasToDataUrl(canvas, type = 'image/png', quality = 0.92) {
 export function frameScore(ctx, w, h) {
   try {
     const sampleW = 64, sampleH = 36;
-    const tmp = document.createElement('canvas');
-    tmp.width = sampleW; tmp.height = sampleH;
-    const t = tmp.getContext('2d');
+    let sample = scoreCanvases.get(ctx);
+    if (!sample) {
+      const canvas = document.createElement('canvas');
+      canvas.width = sampleW;
+      canvas.height = sampleH;
+      sample = { context: canvas.getContext('2d') };
+      scoreCanvases.set(ctx, sample);
+    }
+    const t = sample.context;
+    if (!t) return 0;
     t.drawImage(ctx.canvas, 0, 0, sampleW, sampleH);
     const data = t.getImageData(0, 0, sampleW, sampleH).data;
     let sum = 0, sum2 = 0, n = sampleW * sampleH;

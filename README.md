@@ -177,6 +177,12 @@ The app includes a 290-entry viral idea catalog built from trend research (`scri
 - Each idea also supplies a first-frame hook. Toggle it in **Viral Ideas**, or type a custom hook; blank uses the auto hook for that idea/seed.
 - To refresh the catalog after editing the raw research file: `node scripts/gen-viral-ideas.cjs`.
 
+### Retitle pack for existing uploads
+
+- Run `npm run retitle-pack` to regenerate `scripts/retitle-pack.csv` and `scripts/retitle-pack.md`.
+- The pack contains 12 hook-first replacement titles with first-frame hooks, best-match scenes, descriptions, and tags. Row 1 is mapped to the known `Plinko Chimes #2 - Aurora Pentatonic` title; fill in the other old titles from YouTube Studio before applying manually.
+- To apply it automatically, open **YouTube Upload**, enter your OAuth Client ID with YouTube Data API v3 enabled, and click **Retitle First 12 Uploads**. The app fetches your 12 oldest uploads, shows a confirmation preview, then updates titles, descriptions, and tags. This requires the broader `youtube` OAuth scope; uploads continue to work afterwards.
+
 ## Project structure
 
 ```text
@@ -208,9 +214,11 @@ satisfyloop/
       GearPendulum.js
       MorphingShapes.js
       MarbleRun.js
+      ViralScenes.js
     recording/
       recorder.js
       thumbnail.js
+      overlay.js
       ffmpegExport.js
     youtube/
       youtube.js
@@ -226,6 +234,9 @@ satisfyloop/
       color.js
   scripts/
     gen-viral-ideas.cjs
+    gen-retitle-pack.mjs
+    retitle-pack.csv
+    retitle-pack.md
     viral-ideas-raw.txt
     schedule-hourly.ps1
 ```

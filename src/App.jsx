@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { BASE_SCENES, TREND_SCENES, THREE_D_SCENES, VIRAL_SCENES, getScene } from './scenes/index.js';
 import { PALETTES } from './utils/palettes.js';
 import { SCALES, ROOT_NOTES } from './utils/scales.js';
@@ -41,8 +41,7 @@ function fileBaseName(settings) {
   return `satisfyloop-${scene}-${settings.seed}`;
 }
 
-const AUTH_EMAIL = 'nakateprathmesh999@gmail.com';
-const AUTH_PASS = 'ssg@123';
+// No login gate - local tool.
 
 const HOURLY_FLAG_KEY = 'sl_auto_hourly';
 const HOURLY_RUNS_KEY = 'sl_hourly_runs';
@@ -68,6 +67,11 @@ function batchItemKey(item) {
 function saveBatchState(state) {
   try { localStorage.setItem(BATCH_STATE_KEY, JSON.stringify(state)); }
   catch {}
+}
+
+function persistBatchState(state) {
+  saveBatchState(state);
+  try { window.dispatchEvent(new CustomEvent('sl-batch-state', { detail: state })); } catch {}
 }
 function readBatchState() {
   try { return JSON.parse(localStorage.getItem(BATCH_STATE_KEY) || 'null'); }
@@ -235,10 +239,11 @@ function writeThumbQueue(queue) {
 }
 
 function queueThumbnail(videoId, dataUrl) {
-  if (!videoId || !dataUrl) return;
+  if (!videoId || !dataUrl) return 0;
   const queue = readThumbQueue();
   queue[videoId] = { dataUrl, attempts: 0, updatedAt: Date.now() };
   writeThumbQueue(queue);
+  return Object.keys(queue).length;
 }
 
 function dayKey() {
@@ -260,10 +265,7 @@ function writeHourlyRuns(v) {
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState(() => localStorage.getItem('sl_authed') === '1');
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [loginError, setLoginError] = useState('');
+  const authed = true;
 
   const canvasRef = useRef(null);
   const loopRef = useRef(null);
@@ -272,9 +274,11 @@ export default function App() {
   const recorderRef = useRef(null);
   const recordTimerRef = useRef(null);
   const recordStartTimeRef = useRef(0);
+  const stopRecordingRef = useRef(null);
   const freqFocusTimerRef = useRef(null);
   const freqFocusRef = useRef(null);
   const bestThumbRef = useRef({ score: -1, dataUrl: null });
+  const lastThumbSampleRef = useRef(0);
   const hookOverlayRef = useRef({ text: '', startedAt: 0, durationMs: HOOK_OVERLAY_MS });
   const autoGenerateRef = useRef(false);
   const hourlyJobRef = useRef({ pendingUpload: false });
@@ -285,9 +289,12 @@ export default function App() {
   const [playing, setPlaying] = useState(true);
   const [recording, setRecording] = useState(false);
   const [recordElapsed, setRecordElapsed] = useState(0);
+  const recordElapsedRef = useRef(0);
+  const recordElapsedUiRef = useRef(0);
   const [lastRecording, setLastRecording] = useState(null); // {blob,mimeType,durationMs,url,thumbnail}
-  const [status, setStatus] = useState('Ready. Audio is on (click anywhere if your browser blocks sound).');
+  const [status, setStatus] = useState('Ready.');
   const [error, setError] = useState('');
+  const [savedBatch, setSavedBatch] = useState(null);
   const [ytClientId, setYtClientId] = useState(() => localStorage.getItem('sl_yt_client_id') || '');
   const [audioCredit, setAudioCredit] = useState(() => localStorage.getItem('sl_audio_credit') || '');
   const [ytPrivacy, setYtPrivacy] = useState('public');
@@ -305,6 +312,7 @@ export default function App() {
   const [batchCount, setBatchCount] = useState(24);
   const [hourlyRuns, setHourlyRuns] = useState(() => readHourlyRuns().count);
   const [batchItems, setBatchItems] = useState([]);
+  const [thumbQueueCount, setThumbQueueCount] = useState(() => Object.keys(readThumbQueue()).length);
   const [autoHourly, setAutoHourly] = useState(() => {
     try {
       if (new URLSearchParams(window.location.search).get('autohourly') === '1') return true;
@@ -386,6 +394,7 @@ export default function App() {
     };
     scene.init(nextSettings.seed, config);
     bestThumbRef.current = { score: -1, dataUrl: null };
+    lastThumbSampleRef.current = 0;
   }, []);
 
   const renderFrame = useCallback((alpha = 1) => {
@@ -415,7 +424,9 @@ export default function App() {
       drawFrequencyOverlay(ctx, canvas.width, canvas.height, freq, 1);
     }
     // Track best thumbnail while recording
-    if (recorderRef.current?.isRecording()) {
+    const now = performance.now();
+    if (recorderRef.current?.isRecording() && now - lastThumbSampleRef.current >= 250) {
+      lastThumbSampleRef.current = now;
       const s = frameScore(ctx, canvas.width, canvas.height);
       if (s > bestThumbRef.current.score) {
         bestThumbRef.current = { score: s, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
@@ -436,13 +447,18 @@ export default function App() {
       render: (alpha) => {
         renderFrame(alpha);
       },
-      onFrame: (time) => {
+      onFrame: () => {
         if (recorderRef.current?.isRecording()) {
           const elapsed = (performance.now() - recordStartTimeRef.current) / 1000;
-          setRecordElapsed(elapsed);
+          recordElapsedRef.current = elapsed;
+          const whole = elapsed | 0;
+          if (whole !== recordElapsedUiRef.current) {
+            recordElapsedUiRef.current = whole;
+            setRecordElapsed(whole);
+          }
           const dur = settingsRef.current.duration;
           if (dur > 0 && elapsed >= dur) {
-            stopRecording();
+            stopRecordingRef.current?.();
           }
         }
       }
@@ -482,17 +498,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
 
-  // Re-init on key settings changes
+  // Re-init scene when visual/sim settings that require a rebuild change.
+  // (speed/gravity/count/size update live via settingsRef to avoid flicker/reset)
   useEffect(() => {
     if (!authed) return;
-    settingsRef.current = settings;
     applyResolution(settings.resolution);
     initScene(settings);
-    // Resizing the canvas clears it. Draw one frame immediately so switching
-    // scenes while paused never leaves a black preview.
-    renderFrame(1);
+    renderFrame(1); // canvas clear on resize/scene change
+  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
+
+  // Audio settings update live without resetting the visual scene.
+  useEffect(() => {
+    if (!authed) return;
     audioRef.current?.updateSettings(settings);
-  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.gravity, settings.count, settings.size, settings.speed, settings.scale, settings.root, settings.instrument, settings.bpm, settings.volume, settings.ambient, settings.asmr, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
+  }, [authed, settings.scale, settings.root, settings.instrument, settings.bpm, settings.volume, settings.ambient, settings.asmr, settings.memeSound, settings.memeLevel, settings.backingLevel]);
 
   useEffect(() => {
     setYtMeta(generateMetadata(settings, videoNumber, ideaForSettings(settings)));
@@ -695,10 +714,13 @@ export default function App() {
     const rec = new Recorder({ canvas, audioStream, fps: 60 });
     recorderRef.current = rec;
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
+    lastThumbSampleRef.current = 0;
 
     rec.onStop = async ({ blob, mimeType, durationMs }) => {
       audioRef.current?.stopBackingTrack?.();
       setRecording(false);
+      recordElapsedRef.current = 0;
+      recordElapsedUiRef.current = 0;
       setRecordElapsed(0);
       const url = URL.createObjectURL(blob);
       let thumb = bestThumbRef.current.dataUrl;
@@ -748,7 +770,7 @@ export default function App() {
               thumbnail,
               onProgress: (p) => setYtProgress(p),
             });
-            if (video?.id && thumbYt) queueThumbnail(video.id, thumbYt);
+            if (video?.id && thumbYt) { const n = queueThumbnail(video.id, thumbYt); if (n) setThumbQueueCount(n); }
             setYtStatus(`Hourly auto video uploaded${video?.id ? ` (${video.id})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
             setYtProgress(1);
           } catch (e) {
@@ -777,7 +799,7 @@ export default function App() {
         if (currentItem) { currentItem.status = 'recorded'; currentItem.file = fileName; }
         batchRef.current.items = items;
         setBatchItems([...items]);
-        saveBatchState({ active: true, index: idx, items });
+        persistBatchState({ active: true, index: idx, items });
         saveBlob(blob, fileName, saveDirHandleRef.current);
 
         const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
@@ -800,7 +822,7 @@ export default function App() {
               thumbnail,
               onProgress: (p) => setYtProgress(p),
             });
-            if (video?.id && thumbYt) queueThumbnail(video.id, thumbYt);
+            if (video?.id && thumbYt) { const n = queueThumbnail(video.id, thumbYt); if (n) setThumbQueueCount(n); }
             uploadedVideoId = video?.id || '';
             if (currentItem) {
               currentItem.status = 'uploaded';
@@ -820,7 +842,7 @@ export default function App() {
               batchRef.current.active = false;
               batchRef.current.items = items;
               setBatchItems([...items]);
-              saveBatchState({ active: false, index: idx, items, stoppedReason: 'uploadLimitExceeded' });
+              persistBatchState({ active: false, index: idx, items, stoppedReason: 'uploadLimitExceeded' });
               setYtStatus('');
               setError('YouTube channel daily upload limit reached. Batch stopped. Pending videos were saved and can be resumed after the limit resets/verification is approved.');
             } else {
@@ -837,7 +859,7 @@ export default function App() {
 
         batchRef.current.items = items;
         setBatchItems([...items]);
-        saveBatchState({ active: batchRef.current.active, index: idx, items, stoppedReason: batchRef.current.active ? undefined : 'stopped' });
+        persistBatchState({ active: batchRef.current.active, index: idx, items, stoppedReason: batchRef.current.active ? undefined : 'stopped' });
         if (!batchRef.current.active) return;
 
         // Advance to next item that still needs work (skip already-uploaded).
@@ -851,7 +873,7 @@ export default function App() {
           items[nextIdx].status = 'active';
           batchRef.current.items = items;
           setBatchItems([...items]);
-          saveBatchState({ active: true, index: nextIdx, items });
+          persistBatchState({ active: true, index: nextIdx, items });
           const nextItem = items[nextIdx];
           const nextSettings = {
             ...settingsRef.current,
@@ -867,7 +889,7 @@ export default function App() {
           setTimeout(() => { if (batchRef.current.active) startRecording(); }, clientId ? 1200 : 400);
         } else {
           batchRef.current.active = false;
-          saveBatchState({ active: false, index: idx, items, stoppedReason: 'complete' });
+          persistBatchState({ active: false, index: idx, items, stoppedReason: 'complete' });
           setStatus(clientId ? 'Batch complete (recorded + upload attempted).' : 'Batch complete.');
         }
       }
@@ -880,15 +902,17 @@ export default function App() {
         const items = (batchRef.current.items || []).map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
         batchRef.current.items = items;
         setBatchItems([...items]);
-        saveBatchState({ active: false, index: batchRef.current.index || 0, items, stoppedReason: 'recording-error' });
+        persistBatchState({ active: false, index: batchRef.current.index || 0, items, stoppedReason: 'recording-error' });
       }
     };
 
     try {
       rec.start(1000);
       recordStartTimeRef.current = performance.now();
-      setRecording(true);
+      recordElapsedRef.current = 0;
+      recordElapsedUiRef.current = 0;
       setRecordElapsed(0);
+      setRecording(true);
       setStatus('Recording...');
     } catch (e) {
       setError(e.message || String(e));
@@ -898,6 +922,7 @@ export default function App() {
   const stopRecording = useCallback(() => {
     recorderRef.current?.stop();
   }, []);
+  useEffect(() => { stopRecordingRef.current = stopRecording; }, [stopRecording]);
 
   const handleRecordToggle = useCallback(() => {
     if (recorderRef.current?.isRecording()) stopRecording();
@@ -964,7 +989,7 @@ export default function App() {
     while (startIdx < items.length && items[startIdx].videoId) { items[startIdx].status = 'uploaded'; startIdx++; }
     if (startIdx >= items.length) {
       setBatchItems(items);
-      saveBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
+      persistBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
       setStatus('Batch complete: all items already uploaded.');
       return;
     }
@@ -972,7 +997,7 @@ export default function App() {
     for (let i = startIdx + 1; i < items.length; i++) if (!items[i].videoId) items[i].status = 'queued';
     batchRef.current = { active: true, items, index: startIdx };
     setBatchItems([...items]);
-    saveBatchState({ active: true, index: startIdx, items });
+    persistBatchState({ active: true, index: startIdx, items });
     const nextSettings = {
       ...settingsRef.current,
       seed: items[startIdx].seed,
@@ -1004,7 +1029,7 @@ export default function App() {
     while (idx < items.length && items[idx].videoId) { items[idx].status = 'uploaded'; idx++; }
     if (idx >= items.length) {
       setBatchItems(items);
-      saveBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
+      persistBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
       setStatus('Batch already complete: all items uploaded.');
       return;
     }
@@ -1014,7 +1039,7 @@ export default function App() {
     items[idx].status = 'active';
     batchRef.current = { active: true, items, index: idx };
     setBatchItems([...items]);
-    saveBatchState({ active: true, index: idx, items });
+    persistBatchState({ active: true, index: idx, items });
     const nextSettings = {
       ...settingsRef.current,
       seed: items[idx].seed,
@@ -1051,7 +1076,7 @@ export default function App() {
     batchRef.current.active = false;
     setBatchItems(items => {
       const next = items.map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
-      saveBatchState({ active: false, index: batchRef.current.index || 0, items: next, stoppedReason: 'user' });
+      persistBatchState({ active: false, index: batchRef.current.index || 0, items: next, stoppedReason: 'user' });
       return next;
     });
     if (recorderRef.current?.isRecording()) stopRecording();
@@ -1135,6 +1160,7 @@ export default function App() {
     if (!clientId) return;
     const queue = readThumbQueue();
     const ids = Object.keys(queue);
+    setThumbQueueCount(ids.length);
     if (!ids.length) return;
     thumbQueueBusyRef.current = true;
     setThumbStatus(`Retrying ${ids.length} thumbnail${ids.length === 1 ? '' : 's'}...`);
@@ -1144,6 +1170,8 @@ export default function App() {
         const image = await dataUrlToBlob(item.dataUrl);
         await uploadThumbnail({ clientId, videoId, image });
         delete queue[videoId];
+        writeThumbQueue(queue);
+        setThumbQueueCount(Object.keys(queue).length);
         setThumbStatus(`Custom thumbnail set for ${videoId}.`);
       } catch (e) {
         const attempts = Number(item.attempts || 0) + 1;
@@ -1154,9 +1182,10 @@ export default function App() {
           updatedAt: Date.now(),
         };
         if (attempts >= 6) delete queue[videoId];
+        writeThumbQueue(queue);
+        setThumbQueueCount(Object.keys(queue).length);
       }
     }
-    writeThumbQueue(queue);
     thumbQueueBusyRef.current = false;
     if (!Object.keys(queue).length) setThumbStatus('All queued thumbnails processed.');
   }, []);
@@ -1292,62 +1321,21 @@ export default function App() {
     catch { setError('Could not copy metadata to clipboard.'); }
   };
 
-  const handleLogin = (e) => {
-    e.preventDefault();
-    if (loginEmail.trim().toLowerCase() === AUTH_EMAIL.toLowerCase() && loginPass === AUTH_PASS) {
-      localStorage.setItem('sl_authed', '1');
-      setAuthed(true);
-      setLoginError('');
-      // Create/resume the AudioContext inside the sign-in gesture so sound starts immediately.
-      ensureAudio();
-    } else {
-      setLoginError('Invalid email or password.');
-    }
-  };
 
-  const handleLogout = () => {
-    localStorage.removeItem('sl_authed');
-    if (autoHourlyRef.current) { clearInterval(autoHourlyRef.current); autoHourlyRef.current = null; }
-    setAutoHourly(false);
-    setAuthed(false);
-    setLoginPass('');
-    audioRef.current?.close();
-    audioRef.current = null;
-  };
-
-  if (!authed) {
-    return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#0b0d12', padding: 20 }}>
-        <form onSubmit={handleLogin} className="panel" style={{ width: '100%', maxWidth: 420, padding: 24 }}>
-          <h2 style={{ margin: '0 0 6px 0', fontSize: '1.5rem' }}>SatisfyLoop</h2>
-          <p className="meta" style={{ marginTop: 0, marginBottom: 18 }}>Sign in to continue.</p>
-          <div className="field">
-            <label>Email</label>
-            <input type="email" value={loginEmail} onChange={e => setLoginEmail(e.target.value)} autoComplete="username" required />
-          </div>
-          <div className="field">
-            <label>Password</label>
-            <input type="password" value={loginPass} onChange={e => setLoginPass(e.target.value)} autoComplete="current-password" required />
-          </div>
-          {loginError && <div className="notice error" style={{ marginBottom: 12 }}>{loginError}</div>}
-          <button className="btn primary" type="submit" style={{ width: '100%' }}>Sign In</button>
-          <p className="meta" style={{ marginTop: 12, marginBottom: 0 }}>Client-side gate for local use. For real security, use server-side authentication.</p>
-        </form>
-      </div>
-    );
-  }
 
   const res = RESOLUTIONS[settings.resolution];
-  const trendFamilies = ['All', ...Array.from(new Set(TREND_SCENE_OPTIONS.map(t => t.family).filter(Boolean)))];
-  const filteredTrends = TREND_SCENE_OPTIONS.filter(t => {
+  const trendFamilies = useMemo(() => ['All', ...Array.from(new Set(TREND_SCENE_OPTIONS.map(t => t.family).filter(Boolean)))], []);
+  const filteredTrends = useMemo(() => {
     const q = trendQuery.trim().toLowerCase();
-    const matchQ = !q || t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q);
-    const matchF = trendFamily === 'All' || t.family === trendFamily;
-    return matchQ && matchF;
-  }).slice(0, 60);
+    return TREND_SCENE_OPTIONS.filter(t => {
+      const matchQ = !q || t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q);
+      const matchF = trendFamily === 'All' || t.family === trendFamily;
+      return matchQ && matchF;
+    }).slice(0, 60);
+  }, [trendQuery, trendFamily]);
 
-  const freqCategories = ['All', ...FREQUENCY_CATEGORIES];
-  const filteredFrequencies = (() => {
+  const freqCategories = useMemo(() => ['All', ...FREQUENCY_CATEGORIES], []);
+  const filteredFrequencies = useMemo(() => {
     const q = freqQuery.trim().toLowerCase();
     const out = FREQUENCIES.filter(f => {
       const matchQ = !q || String(f.hz).includes(q) || f.label.toLowerCase().includes(q) || (f.benefit || '').toLowerCase().includes(q);
@@ -1357,14 +1345,16 @@ export default function App() {
     const sel = Number(settings.frequencyIndex) || 0;
     if (FREQUENCIES[sel] && !out.includes(FREQUENCIES[sel])) out.unshift(FREQUENCIES[sel]);
     return out;
-  })();
+  }, [freqQuery, freqCategory, settings.frequencyIndex]);
 
-  const filteredViralIdeas = VIRAL_IDEAS.filter(i => {
+  const filteredViralIdeas = useMemo(() => {
     const q = viralQuery.trim().toLowerCase();
-    const matchQ = !q || i.title.toLowerCase().includes(q) || i.channel.toLowerCase().includes(q);
-    const matchC = viralCategory === 'All' || i.category === viralCategory;
-    return matchQ && matchC;
-  }).sort((a, b) => b.heat - a.heat).slice(0, 60);
+    return VIRAL_IDEAS.filter(i => {
+      const matchQ = !q || i.title.toLowerCase().includes(q) || i.channel.toLowerCase().includes(q);
+      const matchC = viralCategory === 'All' || i.category === viralCategory;
+      return matchQ && matchC;
+    }).sort((a, b) => b.heat - a.heat).slice(0, 60);
+  }, [viralQuery, viralCategory]);
   const activeIdea = viralIdeaId !== 'auto' ? VIRAL_IDEA_MAP[viralIdeaId] : null;
 
   return (
@@ -1385,7 +1375,7 @@ export default function App() {
               <button type="button" className={layoutMode === 2 ? 'active' : ''} onClick={() => changeLayout(2)} aria-pressed={layoutMode === 2} title="Layout 2: half preview, half configuration">2 <span>Split</span></button>
             </div>
             <div className="status-pill">{res.width}×{res.height} · {settings.duration}s · {SCENE_MAP_NAME(settings.scene)}</div>
-            <button className="btn ghost" onClick={handleLogout} style={{ padding: '6px 10px', fontSize: '0.8rem' }}>Logout</button>
+
           </div>
         </div>
 
@@ -1723,7 +1713,7 @@ export default function App() {
           </div>
           <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save 50 Shorts</button>
           {(() => {
-            const saved = readBatchState();
+            const saved = savedBatch;
             const pending = saved?.items?.filter(it => !it.videoId && it.status !== 'uploaded').length || 0;
             const uploaded = saved?.items?.filter(it => it.videoId || it.status === 'uploaded').length || 0;
             if (!saved?.items?.length || batchRef.current.active) return null;
@@ -1787,11 +1777,7 @@ export default function App() {
             </div>
           )}
           {thumbStatus && <div className="meta" style={{marginBottom:8}}>{thumbStatus}</div>}
-          {(() => {
-            const pending = Object.keys(readThumbQueue()).length;
-            if (!pending) return null;
-            return <button className="btn" style={{marginBottom:8}} onClick={flushThumbnailQueue}>Retry {pending} Thumbnail{pending === 1 ? '' : 's'}</button>;
-          })()}
+          {thumbQueueCount > 0 && <button className="btn" style={{marginBottom:8}} onClick={flushThumbnailQueue}>Retry {thumbQueueCount} Thumbnail{thumbQueueCount === 1 ? '' : 's'}</button>}
           <div className="meta" style={{marginBottom:8}}>YouTube Audio Library tracks stay copyright-safe: download a free track, choose it in the Audio panel, and it is mixed into the video locally. The track name is added to the description.</div>
           <div className="row">
             <div className="field">
