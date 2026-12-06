@@ -25,6 +25,8 @@ export class Recorder {
     this.mimeType = '';
     this.startedAt = 0;
     this.durationMs = 0;
+    this.videoWidth = 0;
+    this.videoHeight = 0;
     this.onStop = null;
     this.onError = null;
   }
@@ -34,7 +36,11 @@ export class Recorder {
     if (typeof MediaRecorder === 'undefined') throw new Error('MediaRecorder not supported in this browser');
 
     const videoStream = this.canvas.captureStream(this.fps);
-    const tracks = [...videoStream.getVideoTracks()];
+    const videoTracks = videoStream.getVideoTracks();
+    const videoSettings = videoTracks[0]?.getSettings?.() || {};
+    this.videoWidth = videoSettings.width || this.canvas.width;
+    this.videoHeight = videoSettings.height || this.canvas.height;
+    const tracks = [...videoTracks];
     if (this.audioStream) {
       for (const t of this.audioStream.getAudioTracks()) tracks.push(t);
     }
@@ -68,7 +74,14 @@ export class Recorder {
       // Release chunk references for memory
       const chunks = this.chunks;
       this.chunks = [];
-      this.onStop?.({ blob, mimeType: this.mimeType || blob.type || 'video/webm', durationMs: this.durationMs, chunksCount: chunks.length });
+      this.onStop?.({
+        blob,
+        mimeType: this.mimeType || blob.type || 'video/webm',
+        durationMs: this.durationMs,
+        videoWidth: this.videoWidth,
+        videoHeight: this.videoHeight,
+        chunksCount: chunks.length,
+      });
     };
 
     this.mediaRecorder.start(timesliceMs);

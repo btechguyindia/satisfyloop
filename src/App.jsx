@@ -23,6 +23,7 @@ import { generateMetadata } from './youtube/metadata.js';
 import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
+import { ANIMATION_PRESETS, ANIMATION_SUBJECTS } from './scenes/animationPresets.js';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
@@ -340,6 +341,8 @@ export default function App() {
   const [trendQuery, setTrendQuery] = useState('');
   const [freqQuery, setFreqQuery] = useState('');
   const [freqCategory, setFreqCategory] = useState('All');
+  const [animationQuery, setAnimationQuery] = useState('');
+  const [animationSubject, setAnimationSubject] = useState('All');
   const [freqFocus, setFreqFocus] = useState(null); // { index, until }
   useEffect(() => { freqFocusRef.current = freqFocus; }, [freqFocus]);
   const [trendFamily, setTrendFamily] = useState('All');
@@ -585,6 +588,20 @@ export default function App() {
       ? 'Viral ideas: auto (fresh idea for each video).'
       : `Viral idea selected: ${VIRAL_IDEA_MAP[next]?.title || next}`);
   };
+  const selectAnimationPreset = (preset) => {
+    const is3d = THREE_D_SCENE_OPTIONS.some(scene => scene.id === preset.settings.scene);
+    setDimensionMode(is3d ? '3d' : '2d');
+    localStorage.setItem('sl_dimension_mode', is3d ? '3d' : '2d');
+    if (matchSceneToIdea) {
+      setMatchSceneToIdea(false);
+      localStorage.setItem('sl_match_scene_idea', '0');
+    }
+    if (viralIdeaId !== 'auto') selectViralIdea('auto');
+    const next = { ...settingsRef.current, ...preset.settings };
+    settingsRef.current = next;
+    setSettings(next);
+    setStatus(`Animation selected: ${preset.name}.`);
+  };
   const rollViralIdea = () => {
     const idea = pickViralIdea(createRng(`roll|${Math.random()}|${Date.now()}`), viralCategory);
     selectViralIdea(idea.id);
@@ -727,7 +744,7 @@ export default function App() {
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
     lastThumbSampleRef.current = 0;
 
-    rec.onStop = async ({ blob, mimeType, durationMs }) => {
+    rec.onStop = async ({ blob, mimeType, durationMs, videoWidth, videoHeight }) => {
       audioRef.current?.stopBackingTrack?.();
       setRecording(false);
       recordElapsedRef.current = 0;
@@ -746,7 +763,7 @@ export default function App() {
       setLastRecording(prev => {
         if (prev?.url) URL.revokeObjectURL(prev.url);
         return {
-          blob, mimeType, durationMs, url,
+          blob, mimeType, durationMs, videoWidth, videoHeight, url,
           thumbnail: thumb,
           thumbnailYt: thumbYt,
           hook: hookText,
@@ -775,6 +792,8 @@ export default function App() {
               clientId,
               file,
               durationMs,
+              videoWidth,
+              videoHeight,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
@@ -828,6 +847,8 @@ export default function App() {
               clientId,
               file,
               durationMs,
+              videoWidth,
+              videoHeight,
               metadata: meta,
               privacyStatus: ytPrivacy,
               madeForKids: ytKids,
@@ -1328,6 +1349,8 @@ export default function App() {
         clientId: ytClientId,
         file,
         durationMs: lastRecording.durationMs,
+        videoWidth: lastRecording.videoWidth,
+        videoHeight: lastRecording.videoHeight,
         metadata: withAudioCredit(ytMeta),
         privacyStatus: ytPrivacy,
         madeForKids: ytKids,
@@ -1397,6 +1420,16 @@ export default function App() {
       return matchQ && matchF;
     }).slice(0, 60);
   }, [trendQuery, trendFamily]);
+  const matchingAnimations = useMemo(() => {
+    const q = animationQuery.trim().toLowerCase();
+    return ANIMATION_PRESETS.filter(preset => {
+      const matchesQuery = !q || `${preset.name} ${preset.subject} ${preset.description}`.toLowerCase().includes(q);
+      const matchesSubject = animationSubject === 'All' || preset.subject === animationSubject;
+      return matchesQuery && matchesSubject;
+    });
+  }, [animationQuery, animationSubject]);
+  const visibleAnimations = matchingAnimations.slice(0, 60);
+  const animationSubjects = useMemo(() => ['All', ...ANIMATION_SUBJECTS], []);
 
   const freqCategories = useMemo(() => ['All', ...FREQUENCY_CATEGORIES], []);
   const filteredFrequencies = useMemo(() => {
@@ -1494,6 +1527,36 @@ export default function App() {
       </main>
 
       <aside className="sidebar" aria-label="Controls">
+        <details className="panel">
+          <summary><span className="panel-title">Animation Library <span className="badge">{ANIMATION_PRESETS.length}</span></span></summary>
+          <div className="panel-body">
+          <div className="field">
+            <label>Search animations <strong>{matchingAnimations.length} matches</strong></label>
+            <input type="text" value={animationQuery} onChange={e => setAnimationQuery(e.target.value)} placeholder="water, marble, sunrise..." aria-label="Search animation library" />
+          </div>
+          <div className="field">
+            <label>Subject</label>
+            <select value={animationSubject} onChange={e => setAnimationSubject(e.target.value)}>
+              {animationSubjects.map(subject => <option key={subject} value={subject}>{subject}</option>)}
+            </select>
+          </div>
+          <div className="scene-grid" style={{ maxHeight: 300, overflowY: 'auto', paddingRight: 2 }}>
+            {visibleAnimations.map(preset => (
+              <button
+                key={preset.id}
+                className={`scene-card ${settings.scene === preset.settings.scene && settings.seed === preset.settings.seed ? 'active' : ''}`}
+                onClick={() => selectAnimationPreset(preset)}
+                aria-pressed={settings.scene === preset.settings.scene && settings.seed === preset.settings.seed}
+              >
+                {preset.name}
+                <small>{preset.description}</small>
+              </button>
+            ))}
+          </div>
+          {matchingAnimations.length > visibleAnimations.length && <div className="meta">Showing the first {visibleAnimations.length}; narrow the search to find other animations.</div>}
+          </div>
+        </details>
+
         <details className="panel">
           <summary><span className="panel-title">Base Scenes</span></summary>
           <div className="panel-body">

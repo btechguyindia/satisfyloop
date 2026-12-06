@@ -85,42 +85,14 @@ export function clearToken() {
   } catch {}
 }
 
-function readVideoDimensions(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    let timeout;
-    let settled = false;
-    const finish = (error, dimensions) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      video.onloadedmetadata = null;
-      video.onerror = null;
-      video.removeAttribute('src');
-      video.load();
-      URL.revokeObjectURL(url);
-      if (error) reject(error);
-      else resolve(dimensions);
-    };
-
-    timeout = setTimeout(() => finish(new Error('Could not inspect video format before upload.')), 15_000);
-    video.preload = 'metadata';
-    video.onloadedmetadata = () => finish(null, { width: video.videoWidth, height: video.videoHeight });
-    video.onerror = () => finish(new Error('Could not read video format before upload.'));
-    video.src = url;
-  });
-}
-
-async function assertShortVideo(file, durationMs) {
+function assertShortVideo(durationMs, videoWidth, videoHeight) {
   if (!Number.isFinite(durationMs) || durationMs <= 0) {
     throw new Error('Shorts-only upload blocked: video duration is unavailable.');
   }
   if (durationMs > 180_000) {
     throw new Error('Shorts-only upload blocked: videos must be 3 minutes or shorter.');
   }
-  const { width, height } = await readVideoDimensions(file);
-  if (!width || !height || height <= width) {
+  if (!Number.isFinite(videoWidth) || !Number.isFinite(videoHeight) || videoWidth <= 0 || videoHeight <= videoWidth) {
     throw new Error('Shorts-only upload blocked: video must be vertical (portrait).');
   }
 }
@@ -129,6 +101,8 @@ export async function uploadVideo({
   clientId,
   file,
   durationMs,
+  videoWidth,
+  videoHeight,
   metadata,
   privacyStatus = 'private',
   madeForKids = false,
@@ -136,7 +110,7 @@ export async function uploadVideo({
   thumbnail = null,
   onProgress,
 }) {
-  await assertShortVideo(file, durationMs);
+  assertShortVideo(durationMs, videoWidth, videoHeight);
   const token = await getAccessToken(clientId);
   const snippet = {
     title: metadata.title,
