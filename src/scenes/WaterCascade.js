@@ -20,9 +20,9 @@ export const waterCascade = {
     const emit = (event) => events.forEach(fn => fn(event));
     const sourceX = () => W * (0.48 + Math.sin(clock * 0.42) * 0.035);
     const tiers = () => [
-      { y: H * 0.29, x0: W * 0.13, x1: W * 0.84, flow: 1 },
-      { y: H * 0.48, x0: W * 0.16, x1: W * 0.86, flow: -1 },
-      { y: H * 0.67, x0: W * 0.13, x1: W * 0.84, flow: 1 },
+      { y: H * 0.29, x0: W * 0.31, x1: W * 0.68, flow: 1 },
+      { y: H * 0.48, x0: W * 0.32, x1: W * 0.69, flow: -1 },
+      { y: H * 0.67, x0: W * 0.30, x1: W * 0.67, flow: 1 },
     ];
 
     function poolSurfaceY(x) {
@@ -201,100 +201,116 @@ export const waterCascade = {
     }
 
     function drawShelf(ctx, ledge, index) {
-      const depth = Math.max(13, H * 0.012);
-      const gradient = ctx.createLinearGradient(0, ledge.y - 10, 0, ledge.y + depth);
-      gradient.addColorStop(0, '#647a7b');
-      gradient.addColorStop(0.22, '#34484b');
-      gradient.addColorStop(1, '#152327');
+      const depth = Math.max(16, H * 0.016);
+      const middle = (ledge.x0 + ledge.x1) / 2;
+      const gradient = ctx.createLinearGradient(0, ledge.y - 14, 0, ledge.y + depth);
+      gradient.addColorStop(0, '#78827c');
+      gradient.addColorStop(0.24, '#4b5a56');
+      gradient.addColorStop(1, '#202d2d');
 
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
-      ctx.shadowBlur = W * 0.025;
-      ctx.shadowOffsetY = H * 0.006;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+      ctx.shadowBlur = W * 0.035;
+      ctx.shadowOffsetY = H * 0.01;
       ctx.beginPath();
-      ctx.moveTo(ledge.x0 - W * 0.025, ledge.y + 5);
-      ctx.lineTo(ledge.x0 + W * 0.015, ledge.y - 5);
-      ctx.lineTo(ledge.x1 - W * 0.015, ledge.y - 5);
-      ctx.lineTo(ledge.x1 + W * 0.025, ledge.y + depth);
-      ctx.lineTo(ledge.x0 - W * 0.025, ledge.y + depth);
+      ctx.moveTo(ledge.x0 - W * 0.025, ledge.y + 7);
+      ctx.bezierCurveTo(ledge.x0 - W * 0.02, ledge.y - 11, ledge.x0 + W * 0.08, ledge.y - 13, middle - W * 0.04, ledge.y - 7);
+      ctx.bezierCurveTo(middle + W * 0.06, ledge.y - 15, ledge.x1 + W * 0.035, ledge.y - 7, ledge.x1 + W * 0.02, ledge.y + 8);
+      ctx.bezierCurveTo(ledge.x1 - W * 0.04, ledge.y + depth, ledge.x0 + W * 0.1, ledge.y + depth * 1.1, ledge.x0 - W * 0.025, ledge.y + 7);
       ctx.closePath();
       ctx.fillStyle = gradient;
       ctx.fill();
       ctx.restore();
 
       ctx.save();
-      ctx.strokeStyle = 'rgba(205, 225, 218, 0.32)';
-      ctx.lineWidth = Math.max(2, W * 0.002);
+      ctx.strokeStyle = 'rgba(207, 220, 207, 0.22)';
+      ctx.lineWidth = Math.max(2, W * 0.0016);
       ctx.beginPath();
-      ctx.moveTo(ledge.x0 + W * 0.015, ledge.y - 4);
-      ctx.lineTo(ledge.x1 - W * 0.015, ledge.y - 4);
+      ctx.moveTo(ledge.x0 + W * 0.02, ledge.y + 1);
+      ctx.bezierCurveTo(ledge.x0 + W * 0.14, ledge.y - 4, middle, ledge.y + 2, ledge.x1 - W * 0.025, ledge.y - 1);
       ctx.stroke();
-      ctx.strokeStyle = `rgba(164, 213, 216, ${0.1 + 0.04 * Math.sin(clock * 1.2 + index)})`;
-      ctx.lineWidth = W * 0.012;
-      ctx.beginPath();
-      ctx.moveTo(ledge.x0 + W * 0.08, ledge.y + 2);
-      ctx.lineTo(ledge.x1 - W * 0.08, ledge.y + 2);
-      ctx.stroke();
+      const wet = ctx.createRadialGradient(middle, ledge.y, 0, middle, ledge.y, W * 0.2);
+      wet.addColorStop(0, `rgba(140, 202, 198, ${0.08 + 0.03 * Math.sin(clock + index)})`);
+      wet.addColorStop(1, 'rgba(140, 202, 198, 0)');
+      ctx.fillStyle = wet;
+      ctx.fillRect(ledge.x0, ledge.y - 10, ledge.x1 - ledge.x0, depth + 12);
       ctx.restore();
     }
 
     function drawFall(ctx, x, y0, y1, width, phase) {
-      const bend = Math.sin(clock * 1.6 + phase) * W * 0.012;
-      const midY = (y0 + y1) / 2;
-      const path = () => {
-        ctx.beginPath();
-        ctx.moveTo(x, y0);
-        ctx.bezierCurveTo(x + bend, midY - (y1 - y0) * 0.12, x - bend, midY + (y1 - y0) * 0.12, x, y1);
-      };
-
+      const steps = 28;
+      const centerAt = (p) => x
+      + Math.sin(clock * 1.2 + p * 5 + phase) * width * 0.12
+      + Math.sin(clock * 0.7 + p * 11 + phase) * width * 0.035;
+      const halfAt = (p) => width * (0.32 + p * 0.2 + Math.sin(p * 7 + phase) * 0.035);
       ctx.save();
-      ctx.lineCap = 'round';
-      path();
-      ctx.strokeStyle = 'rgba(24, 123, 146, 0.22)';
-      ctx.lineWidth = width * 1.55;
-      ctx.stroke();
-
-      const water = ctx.createLinearGradient(x - width / 2, 0, x + width / 2, 0);
-      water.addColorStop(0, 'rgba(37, 127, 149, 0.22)');
-      water.addColorStop(0.28, 'rgba(89, 190, 205, 0.52)');
-      water.addColorStop(0.52, 'rgba(174, 231, 236, 0.76)');
-      water.addColorStop(0.76, 'rgba(61, 164, 184, 0.48)');
-      water.addColorStop(1, 'rgba(29, 103, 129, 0.18)');
-      path();
-      ctx.strokeStyle = water;
-      ctx.lineWidth = width;
-      ctx.stroke();
-
-      ctx.globalAlpha = 0.48;
-      ctx.strokeStyle = 'rgba(236, 255, 255, 0.85)';
-      ctx.lineWidth = Math.max(2, width * 0.055);
-      const highlightX = x - width * 0.18 + Math.sin(clock * 2 + phase) * width * 0.08;
       ctx.beginPath();
-      ctx.moveTo(highlightX, y0 + 8);
-      ctx.bezierCurveTo(highlightX + bend, midY, highlightX - bend, midY, highlightX, y1 - 5);
+      for (let i = 0; i <= steps; i++) {
+      const p = i / steps;
+      const y = y0 + (y1 - y0) * p;
+      const edge = centerAt(p) - halfAt(p);
+      if (i === 0) ctx.moveTo(edge, y);
+      else ctx.lineTo(edge, y);
+      }
+      for (let i = steps; i >= 0; i--) {
+      const p = i / steps;
+      const y = y0 + (y1 - y0) * p;
+      ctx.lineTo(centerAt(p) + halfAt(p), y);
+      }
+      ctx.closePath();
+      const water = ctx.createLinearGradient(x - width, 0, x + width, 0);
+      water.addColorStop(0, 'rgba(25, 88, 104, 0.38)');
+      water.addColorStop(0.3, 'rgba(84, 157, 166, 0.68)');
+      water.addColorStop(0.52, 'rgba(164, 209, 207, 0.82)');
+      water.addColorStop(0.73, 'rgba(68, 139, 151, 0.64)');
+      water.addColorStop(1, 'rgba(20, 70, 88, 0.32)');
+      ctx.fillStyle = water;
+      ctx.fill();
+
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) {
+      const offset = (i - 1.5) * width * 0.17;
+      const shimmer = Math.sin(clock * 1.4 + phase + i * 2) * width * 0.035;
+      ctx.globalAlpha = 0.16 + (i % 2) * 0.08;
+      ctx.strokeStyle = i === 1 ? 'rgba(225, 249, 243, 0.8)' : 'rgba(200, 237, 232, 0.65)';
+      ctx.lineWidth = Math.max(1.5, width * (i === 1 ? 0.025 : 0.012));
+      ctx.beginPath();
+      for (let j = 0; j <= steps; j++) {
+        const p = j / steps;
+        const yy = y0 + (y1 - y0) * p;
+        const xx = centerAt(p) + offset + Math.sin(clock * 1.9 + p * 9 + i) * width * 0.035 + shimmer;
+        if (j === 0) ctx.moveTo(xx, yy);
+        else ctx.lineTo(xx, yy);
+      }
       ctx.stroke();
+      }
       ctx.restore();
     }
 
     function drawFlow(ctx, ledge, fromX, toX, phase, width) {
-      const y = ledge.y - 1;
+      const y = ledge.y + 1;
+      const direction = Math.sign(toX - fromX);
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(36, 142, 165, 0.34)';
-      ctx.lineWidth = width;
+      ctx.strokeStyle = 'rgba(111, 187, 190, 0.42)';
+      ctx.lineWidth = Math.max(2, width * 0.18);
       ctx.beginPath();
       ctx.moveTo(fromX, y);
-      ctx.quadraticCurveTo((fromX + toX) / 2, y + Math.sin(clock * 1.7 + phase) * 3, toX, y + 1);
+      ctx.bezierCurveTo(
+      fromX + direction * W * 0.07, y - 4,
+      toX - direction * W * 0.08, y + 3,
+      toX, y - 2
+      );
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(192, 242, 245, 0.48)';
-      ctx.lineWidth = Math.max(2, width * 0.1);
-      for (let i = 0; i < 4; i++) {
-        const progress = (clock * 0.24 + i * 0.27 + phase) % 1;
+      ctx.strokeStyle = 'rgba(218, 244, 233, 0.34)';
+      ctx.lineWidth = Math.max(1.5, width * 0.075);
+      for (let i = 0; i < 3; i++) {
+      const progress = (clock * 0.18 + i * 0.39 + phase) % 1;
         const x = fromX + (toX - fromX) * progress;
         ctx.beginPath();
-        ctx.moveTo(x, y - 2);
-        ctx.lineTo(x + Math.sign(toX - fromX) * width * (0.18 + progress * 0.08), y - 1);
+      ctx.moveTo(x, y - 2);
+      ctx.lineTo(x + direction * width * (0.35 + progress * 0.2), y - 1);
         ctx.stroke();
       }
       ctx.restore();
@@ -365,7 +381,7 @@ export const waterCascade = {
       W = w;
       H = h;
       const ledges = tiers();
-      const waterWidth = W * (0.072 + Math.min(0.025, (Number(cfg.size) || 1) * 0.008));
+      const waterWidth = W * (0.052 + Math.min(0.018, (Number(cfg.size) || 1) * 0.006));
       drawBackground(ctx);
 
       const poolRim = ctx.createRadialGradient(W * 0.5, H * 0.86, W * 0.1, W * 0.5, H * 0.89, W * 0.52);
@@ -388,7 +404,7 @@ export const waterCascade = {
         drawShelf(ctx, ledge, i);
         const fromX = ledge.flow > 0 ? (i === 0 ? sourceX() : ledge.x0) : ledge.x1;
         const toX = ledge.flow > 0 ? ledge.x1 : ledge.x0;
-        drawFlow(ctx, ledge, fromX, toX, i * 1.7, waterWidth * 0.48);
+        drawFlow(ctx, ledge, fromX, toX, i * 1.7, waterWidth);
       }
 
       for (const drop of drops) {
@@ -439,6 +455,6 @@ export const waterCascade = {
       init(seed, config);
     }
 
-    return { init, update, render, onEvent, resize, reset };
+    return { init, update, render, onEvent, resize, reset, hideFrequencyOverlay: true };
   },
 };

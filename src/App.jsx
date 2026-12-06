@@ -424,12 +424,14 @@ export default function App() {
     // Frequency overlay (recorded into video)
     const sRef = settingsRef.current;
     const focus = freqFocusRef.current;
-    if (focus && (!focus.until || focus.until > Date.now())) {
-      const f = FREQUENCIES[Math.max(0, Math.min(FREQUENCIES.length - 1, Number(focus.index) || 0))];
-      drawFrequencyFocusCard(ctx, canvas.width, canvas.height, f, 1);
-    } else if (sRef?.frequencyEnabled && sRef?.frequencyOverlay) {
-      const freq = getActiveFrequency(sRef, recordStartTimeRef.current || 0);
-      drawFrequencyOverlay(ctx, canvas.width, canvas.height, freq, 1);
+    if (!sceneRef.current?.hideFrequencyOverlay) {
+      if (focus && (!focus.until || focus.until > Date.now())) {
+        const f = FREQUENCIES[Math.max(0, Math.min(FREQUENCIES.length - 1, Number(focus.index) || 0))];
+        drawFrequencyFocusCard(ctx, canvas.width, canvas.height, f, 1);
+      } else if (sRef?.frequencyEnabled && sRef?.frequencyOverlay) {
+        const freq = getActiveFrequency(sRef, recordStartTimeRef.current || 0);
+        drawFrequencyOverlay(ctx, canvas.width, canvas.height, freq, 1);
+      }
     }
     // Track best thumbnail while recording
     const now = performance.now();
