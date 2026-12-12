@@ -28,27 +28,18 @@ button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-colo
 .app > * { min-width: 0; }
 .app::before {
   content: '';
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(circle at 12% 18%, rgba(124,140,255,.18), transparent 42%),
-    radial-gradient(circle at 88% 12%, rgba(255,94,196,.12), transparent 40%),
-    radial-gradient(circle at 50% 92%, rgba(72,229,255,.10), transparent 45%);
-  background-size: 180% 180%;
-  animation: aurora 18s ease-in-out infinite;
+    radial-gradient(circle at 12% 18%, rgba(124,140,255,.12), transparent 42%),
+    radial-gradient(circle at 88% 12%, rgba(255,94,196,.08), transparent 40%);
 }
 .app--3d::before {
   background:
-    radial-gradient(circle at 15% 20%, rgba(255,94,196,.20), transparent 42%),
-    radial-gradient(circle at 85% 18%, rgba(72,229,255,.18), transparent 40%),
-    radial-gradient(circle at 50% 90%, rgba(124,140,255,.16), transparent 45%);
-}
-@keyframes aurora {
-  0% { background-position: 0% 0%; }
-  50% { background-position: 100% 55%; }
-  100% { background-position: 0% 0%; }
+    radial-gradient(circle at 15% 20%, rgba(255,94,196,.14), transparent 42%),
+    radial-gradient(circle at 85% 18%, rgba(72,229,255,.10), transparent 40%);
 }
 /* Layout 2: 50/50 preview + all configuration */
 .app--split {

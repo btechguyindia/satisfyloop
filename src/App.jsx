@@ -287,6 +287,8 @@ export default function App() {
   const loopRef = useRef(null);
   const sceneRef = useRef(null);
   const cinematicRendererRef = useRef(null);
+  const tuneTimerRef = useRef(null);
+  const tuneInitSkipRef = useRef(true);
   const cinematicErrorRef = useRef(false);
   const audioRef = useRef(null);
   const recorderRef = useRef(null);
@@ -573,13 +575,24 @@ export default function App() {
   }, [authed]);
 
   // Re-init scene when visual/sim settings that require a rebuild change.
-  // (speed/gravity/count/size update live via settingsRef to avoid flicker/reset)
   useEffect(() => {
     if (!authed) return;
     applyResolution(settings.resolution);
     initScene(settings);
     renderFrame(1); // canvas clear on resize/scene change
   }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
+
+  // Debounce tuning sliders (speed/gravity/count/size) to avoid stutter/flicker while dragging.
+  useEffect(() => {
+    if (!authed) return;
+    if (tuneInitSkipRef.current) { tuneInitSkipRef.current = false; return; }
+    clearTimeout(tuneTimerRef.current);
+    tuneTimerRef.current = setTimeout(() => {
+      initScene(settingsRef.current);
+      renderFrame(1);
+    }, 180);
+    return () => clearTimeout(tuneTimerRef.current);
+  }, [authed, settings.speed, settings.gravity, settings.count, settings.size, initScene, renderFrame]);
 
   // Audio settings update live without resetting the visual scene.
   useEffect(() => {
@@ -1939,7 +1952,7 @@ export default function App() {
             </select>
           </div>
           <label className="checkbox"><input type="checkbox" checked={settings.seamlessLoop} onChange={e => updateSetting('seamlessLoop', e.target.checked)} /> Seamless loop (best for short durations)</label>
-          <div className="meta">For viral Shorts use <strong>20–30s</strong> (default 30s). Batch and hourly jobs automatically clamp duration to that range. Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code>.</div>
+          <div className="meta">For viral Shorts use <strong>20–30s</strong> (default 30s, 60fps). Batch and hourly jobs automatically clamp duration to that range. Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code> with high-bitrate export (1080×1920 Shorts ~16 Mbps, 4K ~35 Mbps).</div>
           </div>
         </details>
 

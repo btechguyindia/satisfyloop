@@ -9,7 +9,7 @@ SatisfyLoop is a single-page, browser-based creative coding app that generates o
 - **Cinematic 3D rendering**: all 20 animation-library subjects use real WebGL geometry, perspective, PBR-style materials, environment reflections, soft shadows, and subject-specific motion. Collision-heavy subjects use fixed-step rigid-body physics for gravity, momentum, and impacts; pendulums use damped motion, while water and kinetic sand use propagating wave simulations. 4K exports composite a balanced 1080p 3D render into the selected output size.
 - **Deterministic seeds**: same seed + settings = same simulation.
 - **Procedural audio**: collision-triggered notes mapped to musical scales, synth instrument presets, ambient pad, ASMR clicks/whooshes, master compressor/limiter/reverb.
-- **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. WebM (VP9/Opus) preferred, with fallbacks.
+- **Recording/export**: `canvas.captureStream(60)` + `MediaRecorder` with mixed audio. High-bitrate WebM export (Shorts/1080p ~16 Mbps, 4K ~35 Mbps), VP9/Opus preferred with fallbacks.
 - **Responsive UI**: phone/tablet-friendly single-column layout, touch-sized controls, safe-area padding, and no horizontal overflow.
 - **Presets**: 1080p (16:9), 4K (16:9), 1080x1920 Shorts (9:16).
 - **Duration control**: 20–30s recommended for Shorts (default 30s), plus longer options for landscape videos. Batch and scheduled automation clamp Shorts to 20–30s.

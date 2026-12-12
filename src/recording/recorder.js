@@ -15,10 +15,11 @@ export function pickMimeType() {
 }
 
 export class Recorder {
-  constructor({ canvas, audioStream, fps = 60 }) {
+  constructor({ canvas, audioStream, fps = 60, videoBitsPerSecond }) {
     this.canvas = canvas;
     this.audioStream = audioStream; // MediaStream from AudioContext destination
     this.fps = fps;
+    this.videoBitsPerSecond = videoBitsPerSecond;
     this.mediaRecorder = null;
     this.chunks = [];
     this.state = 'idle'; // idle | recording | stopped
@@ -47,7 +48,15 @@ export class Recorder {
     const combined = new MediaStream(tracks);
 
     this.mimeType = pickMimeType();
-    const options = this.mimeType ? { mimeType: this.mimeType, videoBitsPerSecond: 8_000_000 } : { videoBitsPerSecond: 8_000_000 };
+    const pixels = (this.videoWidth || this.canvas.width || 1920) * (this.videoHeight || this.canvas.height || 1080);
+    // High-quality defaults tuned for smooth 60fps exports (Shorts/1080p/4K).
+    const videoBitsPerSecond =
+      this.videoBitsPerSecond ??
+      (pixels >= 3840 * 2160 ? 35_000_000 : pixels >= 1920 * 1080 ? 16_000_000 : 10_000_000);
+    const audioBitsPerSecond = 192_000;
+    const options = this.mimeType
+      ? { mimeType: this.mimeType, videoBitsPerSecond, audioBitsPerSecond }
+      : { videoBitsPerSecond, audioBitsPerSecond };
     try {
       this.mediaRecorder = new MediaRecorder(combined, options);
     } catch (e) {
