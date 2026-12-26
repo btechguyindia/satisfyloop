@@ -1,0 +1,240 @@
+// Eight marbles, eight tuned bars - a phrased melody with a golden finale.
+export const viralMarbleMusic = defineScene('viralMarbleMusic', '8 Marbles Playing a Song',
+  'Eight marbles tumble onto tuned bars; the last one is golden.',
+  ({ rng, cfg, palette, emit }) => {
+    const lanes = Math.max(6, Math.min(10, Math.round(cfg.count || 8)));
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21];
+    const golden = lanes - 1;
+    const gap = (a, b) => a + rng() * (b - a);
+    const pulse = new Array(lanes).fill(0);
+    const ripples = [];
+    const glyphs = [];
+    const marbles = Array.from({ length: lanes }, (_, i) => ({
+      i, x: 0, y: -80, vy: 0, r: 10 * (cfg.size || 1),
+      color: i === golden ? '#ffd43b' : colorOf(palette, i),
+      trail: [], active: false, hitAt: 0, lead: 1.1, power: 0.8,
+    }));
+    let schedule = [];
+    let nextNote = 0;
+    let clock = 0;
+    let round = 0;
+    let endAt = 11;
+    let banner = null;
+
+    const patterns = [
+      [0, 2, 4, 7, 5, 4, 2, 0],
+      [0, 4, 7, 5, 4, 2, 0, 2],
+      [7, 5, 4, 2, 0, 2, 4, 5],
+      [0, 3, 5, 7, 5, 3, 2, 0],
+    ];
+
+    function playLane(k, velocity, gain) {
+      const semi = scale[k % scale.length];
+      emit({
+        type: 'collision',
+        velocity: clamp(velocity, 0.12, 1),
+        value: semi / 24,
+        range: 24,
+        pitch: semi / 24,
+        gain,
+        pan: (k / (lanes - 1)) * 1.3 - 0.65,
+      });
+    }
+
+    function buildSong() {
+      schedule = [];
+      nextNote = 0;
+      const mel = patterns[Math.floor(rng() * patterns.length)];
+      let t = 0.5 + rng() * 0.4;
+      const n = 12 + Math.floor(rng() * 5);
+      for (let i = 0; i < n; i++) {
+        const k = clamp(mel[i % mel.length] % lanes, 0, lanes - 1);
+        schedule.push({ at: t, lane: k, power: gap(0.72, 1), lead: gap(1.05, 1.25) });
+        const swing = i % 2 === 0 ? gap(0.36, 0.5) : gap(0.2, 0.3);
+        t += swing * (rng() < 0.13 ? 2.1 + rng() : 1);
+        if (rng() < 0.1) schedule.push({ at: t, lane: clamp(k + 2, 0, lanes - 1), power: 0.6, lead: gap(1.05, 1.2) });
+      }
+      t += gap(0.8, 1.3);
+      // golden marble takes the spotlight
+      schedule.push({ at: t, lane: golden, power: 1, lead: 1.1 });
+      schedule.push({ at: t + gap(0.35, 0.5), lane: golden, power: 1, lead: 1.1 });
+      schedule.push({ at: t + gap(0.8, 1.05), lane: golden, power: 1, lead: 1.1 });
+      const chord = t + 1.55;
+      for (let i = 0; i < lanes; i += 2) schedule.push({ at: chord + (i / 2) * 0.075, lane: i, power: 0.95, lead: gap(1.0, 1.15) });
+      endAt = chord + (lanes / 2) * 0.075 + gap(2.2, 2.8);
+      schedule.sort((a, b) => a.at - b.at);
+    }
+
+    function drop(note, H) {
+      const m = marbles[note.lane];
+      const barY = H * 0.78;
+      const g = 980 * (cfg.gravity || 1);
+      const dist = barY + m.r;
+      m.x = (note.lane + 0.5) / lanes * 1080 + gap(-6, 6);
+      m.y = -m.r;
+      m.vy = clamp((dist - 0.5 * g * note.lead * note.lead) / note.lead, 80, 1400);
+      m.active = true;
+      m.hitAt = clock + note.lead;
+      m.lead = note.lead;
+      m.power = note.power;
+      m.trail.length = 0;
+    }
+
+    buildSong();
+
+    return {
+      update(dt, time, { W, H }) {
+        clock += dt;
+        if (clock > endAt) {
+          round++;
+          buildSong();
+          clock = 0;
+          marbles.forEach((m) => { m.active = false; m.trail.length = 0; });
+          banner = { text: 'ENCORE', until: 1.3 };
+        }
+        const barY = H * 0.78;
+        const g = 980 * (cfg.gravity || 1);
+
+        while (nextNote < schedule.length && clock >= schedule[nextNote].at - schedule[nextNote].lead) {
+          const note = schedule[nextNote];
+          const m = marbles[note.lane];
+          m.x = W * (note.lane + 0.5) / lanes + gap(-W / lanes * 0.08, W / lanes * 0.08);
+          m.y = -m.r;
+          m.vy = clamp(((barY + m.r) - 0.5 * g * note.lead * note.lead) / note.lead, 80, 1400);
+          m.active = true;
+          m.hitAt = clock + note.lead;
+          m.lead = note.lead;
+          m.power = note.power;
+          m.trail.length = 0;
+          nextNote++;
+        }
+
+        for (const m of marbles) {
+          if (!m.active) continue;
+          m.vy += g * dt;
+          m.y += m.vy * dt;
+          if (m.y + m.r >= barY) {
+            m.y = barY - m.r;
+            const k = m.i;
+            const impact = clamp(m.vy / 1100, 0.14, 1);
+            pulse[k] = 1;
+            const isGold = k === golden;
+            ripples.push({ x: m.x, y: barY, r: 8, life: 1, color: m.color, gold: isGold });
+            glyphs.push({ x: m.x, y: barY - 24, vy: -70 - impact * 45, life: 1, color: m.color, char: isGold ? '★' : '♪' });
+            playLane(k, impact * m.power, isGold ? 0.85 : 0.55 + impact * 0.3);
+            if (isGold) {
+              for (let j = 0; j < 10; j++) {
+                const a = j / 10 * Math.PI * 2;
+                ripples.push({ x: m.x, y: barY, r: 5, life: 0.8, color: m.color, gold: true, dx: Math.cos(a) * 120, dy: Math.sin(a) * 60 });
+              }
+            }
+            m.active = false;
+            m.trail.length = 0;
+            continue;
+          }
+          trailPush(m.trail, m.x, m.y, 8);
+        }
+
+        for (let i = 0; i < lanes; i++) pulse[i] = damp(pulse[i], 0, 8, dt);
+        for (let i = ripples.length - 1; i >= 0; i--) {
+          const r = ripples[i];
+          r.life -= dt * 1.2;
+          r.r += dt * (r.gold ? 170 : 120);
+          if (r.dx) { r.x += r.dx * dt; r.y += r.dy * dt; }
+          if (r.life <= 0) ripples.splice(i, 1);
+        }
+        for (let i = glyphs.length - 1; i >= 0; i--) {
+          const n = glyphs[i];
+          n.life -= dt * 1.05;
+          n.y += n.vy * dt;
+          n.vy *= Math.pow(0.94, dt * 60);
+          if (n.life <= 0) glyphs.splice(i, 1);
+        }
+      },
+
+      render(c, w, h) {
+        const barY = h * 0.78;
+        const bw = w / lanes * 0.78;
+        const kh = h * 0.15;
+        const anticipation = new Array(lanes).fill(0);
+        let nearest = null;
+        for (const m of marbles) {
+          if (!m.active) continue;
+          const remain = clamp((m.hitAt - clock) / Math.max(0.3, m.lead), 0, 1);
+          anticipation[m.i] = Math.max(anticipation[m.i], (1 - remain) * 0.5 * m.power);
+          if (!nearest || remain < nearest.remain) nearest = { lane: m.i, remain };
+        }
+
+        c.fillStyle = rgba('#000000', 0.12);
+        c.fillRect(0, barY - 10, w, h - barY + 10);
+        for (let i = 0; i < lanes; i++) {
+          const x = w * (i + 0.5) / lanes;
+          const gold = i === golden;
+          const col = gold ? '#ffd43b' : colorOf(palette, i);
+          c.save();
+          c.shadowColor = col;
+          c.shadowBlur = 8 + pulse[i] * 30 + anticipation[i] * 28;
+          const g = c.createLinearGradient(x, barY, x, barY + kh);
+          g.addColorStop(0, rgba('#ffffff', 0.3 + anticipation[i] * 0.3));
+          g.addColorStop(0.2, col);
+          g.addColorStop(1, rgba('#000000', 0.25));
+          drawRoundRect(c, x - bw / 2, barY, bw, kh, 6, g);
+          c.restore();
+          c.fillStyle = rgba('#ffffff', 0.2 + anticipation[i] * 0.3);
+          c.fillRect(x - bw / 2 + 4, barY + 4, bw - 8, 4);
+        }
+
+        if (nearest) {
+          const x = w * (nearest.lane + 0.5) / lanes;
+          const col = nearest.lane === golden ? '#ffd43b' : colorOf(palette, nearest.lane);
+          const prog = 1 - nearest.remain;
+          c.save();
+          c.strokeStyle = rgba(col, 0.25 + prog * 0.45);
+          c.lineWidth = 2.2;
+          c.beginPath(); c.arc(x, barY - 112, 8 + (1 - prog) * 32, 0, Math.PI * 2); c.stroke();
+          const beam = c.createLinearGradient(x, barY - 112, x, barY);
+          beam.addColorStop(0, rgba(col, 0.08));
+          beam.addColorStop(1, rgba(col, 0));
+          c.fillStyle = beam;
+          c.fillRect(x - 9, barY - 112, 18, 112);
+          c.restore();
+        }
+
+        for (const r of ripples) {
+          c.strokeStyle = rgba(r.color, r.life * (r.gold ? 0.65 : 0.45));
+          c.lineWidth = r.gold ? 3 : 2;
+          c.beginPath(); c.arc(r.x, r.y, r.r, Math.PI, Math.PI * 2); c.stroke();
+        }
+        for (const n of glyphs) {
+          c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.font = '800 ' + Math.round(Math.min(w, h) * (n.char === '★' ? 0.038 : 0.028)) + 'px system-ui, sans-serif';
+          c.fillStyle = rgba(n.color, n.life * 0.9);
+          c.fillText(n.char, n.x, n.y);
+        }
+        for (const m of marbles) {
+          if (!m.active) continue;
+          drawTrail(c, m.trail, m.color, m.r);
+          drawSphere(c, m.x, m.y, m.r, m.color, { glow: 16, shadow: true, shadowY: barY, shadowScale: 0.8 });
+        }
+
+        const prog = clamp(clock / Math.max(0.001, endAt), 0, 1);
+        c.save();
+        drawRoundRect(c, w * 0.2, h * 0.062, w * 0.6, 5, 3, rgba('#ffffff', 0.09));
+        drawRoundRect(c, w * 0.2, h * 0.062, w * 0.6 * prog, 5, 3, rgba(colorOf(palette, 3), 0.55));
+        c.font = '800 ' + Math.round(Math.min(w, h) * 0.024) + 'px system-ui, sans-serif';
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillStyle = rgba('#ffffff', 0.4);
+        c.fillText('VERSE ' + (round + 1), w / 2, h * 0.095);
+        c.restore();
+        if (banner && banner.until > clock) {
+          const a = clamp((banner.until - clock) / 0.4, 0, 1) * 0.8;
+          c.save();
+          c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.font = '900 ' + Math.round(Math.min(w, h) * 0.06) + 'px system-ui, sans-serif';
+          c.fillStyle = rgba('#ffffff', a);
+          c.fillText(banner.text, w / 2, h * 0.22);
+          c.restore();
+        }
+      },
+    };
+  });

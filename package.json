@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "retitle-pack": "node scripts/gen-retitle-pack.mjs"
+    "retitle-pack": "node scripts/gen-retitle-pack.mjs",
+    "server-upload": "node scripts/server-upload-daemon.mjs",
+    "content-agent": "node scripts/content-agent.mjs",
+    "install-server-upload-task": "powershell -ExecutionPolicy Bypass -File scripts/install-server-upload-task.ps1"
   },
   "dependencies": {
     "cannon-es": "0.20.0",

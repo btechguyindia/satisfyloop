@@ -53,6 +53,7 @@ export function defaultSettings(seed) {
     memeLevel: 0.35,
     backingLevel: 0.35,
     seamlessLoop: true,
+    battleMode: 'auto',
     autoRecord: false,
     hookEnabled: true,
     hookText: '',

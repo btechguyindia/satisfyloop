@@ -302,6 +302,11 @@ async function uploadWithProgress(uploadUrl, token, file, onProgress) {
       }
     };
     xhr.onerror = () => reject(new Error('Network error during YouTube upload'));
+    xhr.ontimeout = () => {
+      try { xhr.abort(); } catch {}
+      reject(new Error('YouTube upload timed out (120s).'));
+    };
+    xhr.timeout = 120_000;
     xhr.send(file);
   });
 }

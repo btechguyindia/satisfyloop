@@ -7,8 +7,9 @@ import { FREQUENCIES, FREQUENCY_CATEGORIES } from './utils/frequencies.js';
 import { MEME_SOUNDS } from './audio/instruments.js';
 import { createRng, randomSeedString } from './utils/rng.js';
 import { FixedLoop } from './engine/fixedTimestep.js';
+import { createDirector, drawDirectorOverlay } from './engine/director.js';
 import { AudioEngine } from './audio/audioEngine.js';
-import { Recorder, saveBlob, pickSaveDirectory, extForMime } from './recording/recorder.js';
+import { Recorder, saveBlob, extForMime } from './recording/recorder.js';
 import {
   captureThumbnail,
   canvasToDataUrl,
@@ -18,18 +19,24 @@ import {
   imageFileToThumbnailDataUrl,
 } from './recording/thumbnail.js';
 import { drawHookOverlay, captureHookFrameDataUrl } from './recording/overlay.js';
-import { convertToMp4 } from './recording/ffmpegExport.js';
+import { convertToMp4, repairToMp4, killFfmpeg } from './recording/ffmpegExport.js';
 import { generateMetadata } from './youtube/metadata.js';
 import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideoMetadata, isUploadLimitExceeded, hasCachedAccessToken } from './youtube/youtube.js';
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
 import { ANIMATION_PRESETS, ANIMATION_SUBJECTS, ANIMATION_SCENE_IDS, findAnimationPreset } from './scenes/animationPresets.js';
 import { CinematicRenderer } from './engine/cinematicRenderer.js';
+import { BALL_BRAWL_BATCH_ITEMS, ballBrawlBatchItemKey, batchBallBrawlSettings } from './scenes/ballBrawlBatch.js';
+import { mergeBallBrawlConfig, DEFAULT_BALL_BRAWL, variantBallBrawl } from './scenes/ballBrawlConfig.js';
+import BallBrawlSettings from './ui/BallBrawlSettings.jsx';
 
 const BASE_SCENE_OPTIONS = BASE_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const TREND_SCENE_OPTIONS = TREND_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description, family: s.variant?.family, mood: s.variant?.mood }));
 const THREE_D_SCENE_OPTIONS = THREE_D_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
 const VIRAL_SCENE_OPTIONS = VIRAL_SCENES.map(s => ({ id: s.id, name: s.name, description: s.description }));
+// Hand-drawn 2D scenes live in Base Scenes but are not 3D cinematic presets.
+const HAND_DRAWN_SCENES = new Set(['softBallBattle', 'ballBrawl']);
+const isCinematicScene = (id) => ANIMATION_SCENE_IDS.includes(id) && !HAND_DRAWN_SCENES.has(id);
 
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -53,6 +60,30 @@ const AUTO_INTERVAL_MS = 30 * 60 * 1000;
 const AUTO_COOLDOWN_MS = AUTO_INTERVAL_MS - 5 * 60 * 1000;
 const BATCH_STATE_KEY = 'sl_batch_state';
 const BATCH_UPLOADS_KEY = 'sl_batch_uploads';
+const BATCH_LEASE_KEY = 'sl_batch_lease';
+const BATCH_TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+let batchLeaseTimer = null;
+
+function acquireBatchLease() {
+  try {
+    const now = Date.now();
+    const existing = JSON.parse(localStorage.getItem(BATCH_LEASE_KEY) || 'null');
+    if (existing?.id && existing.id !== BATCH_TAB_ID && now - (existing.heartbeat || 0) < 15000) return false;
+    const beat = () => localStorage.setItem(BATCH_LEASE_KEY, JSON.stringify({ id: BATCH_TAB_ID, heartbeat: Date.now() }));
+    beat();
+    if (batchLeaseTimer) clearInterval(batchLeaseTimer);
+    batchLeaseTimer = setInterval(beat, 4000);
+    return true;
+  } catch { return true; }
+}
+function releaseBatchLease() {
+  if (batchLeaseTimer) { clearInterval(batchLeaseTimer); batchLeaseTimer = null; }
+  try {
+    const existing = JSON.parse(localStorage.getItem(BATCH_LEASE_KEY) || 'null');
+    if (existing?.id === BATCH_TAB_ID) localStorage.removeItem(BATCH_LEASE_KEY);
+  } catch {}
+}
+window.addEventListener('beforeunload', releaseBatchLease);
 
 function readBatchUploads() {
   try { return JSON.parse(localStorage.getItem(BATCH_UPLOADS_KEY) || '{}'); }
@@ -66,7 +97,7 @@ function saveBatchUpload(key, data) {
   } catch {}
 }
 function batchItemKey(item) {
-  return `${item.scene}|${item.palette}|${item.seed}`;
+  return ballBrawlBatchItemKey(item);
 }
 function shuffleAnimationPresets() {
   const presets = [...ANIMATION_PRESETS];
@@ -77,8 +108,10 @@ function shuffleAnimationPresets() {
   return presets;
 }
 function batchAnimationSettings(item) {
+  if (item?.ballBrawl) return batchBallBrawlSettings(item);
   const preset = ANIMATION_PRESETS.find(candidate => candidate.id === item?.presetId);
-  return preset?.settings || { seed: item.seed, scene: item.scene, palette: item.palette };
+  const base = preset?.settings || { seed: item.seed, scene: item.scene, palette: item.palette };
+  return item?.motionProfile ? { ...base, motionProfile: item.motionProfile } : base;
 }
 function saveBatchState(state) {
   try { localStorage.setItem(BATCH_STATE_KEY, JSON.stringify(state)); }
@@ -105,6 +138,13 @@ const THUMB_QUEUE_KEY = 'sl_yt_thumbnail_queue';
 function shortsDuration(value) {
   const n = Number(value) || 30;
   return Math.min(SHORTS_MAX_DURATION, Math.max(SHORTS_MIN_DURATION, n));
+}
+
+// Ball Brawl uses the full 1-minute format (50s fight + 10s winner sequence);
+// other Shorts keep the 20-30s clamp.
+function effectiveDuration(settings) {
+  const n = Number(settings?.duration) || 30;
+  return settings?.scene === 'ballBrawl' ? Math.min(60, Math.max(20, n)) : shortsDuration(n);
 }
 
 function getActiveFrequency(settings, startedAtMs = 0) {
@@ -286,6 +326,7 @@ export default function App() {
   const canvasRef = useRef(null);
   const loopRef = useRef(null);
   const sceneRef = useRef(null);
+  const directorRef = useRef(null);
   const cinematicRendererRef = useRef(null);
   const tuneTimerRef = useRef(null);
   const tuneInitSkipRef = useRef(true);
@@ -310,7 +351,9 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recordElapsed, setRecordElapsed] = useState(0);
   const recordElapsedRef = useRef(0);
+  const sceneClockRef = useRef(0);
   const recordElapsedUiRef = useRef(0);
+  const renderedFramesRef = useRef(0);
   const [lastRecording, setLastRecording] = useState(null); // {blob,mimeType,durationMs,url,thumbnail}
   const [status, setStatus] = useState('Ready.');
   const [error, setError] = useState('');
@@ -371,8 +414,9 @@ export default function App() {
     return saved === null ? settings.scene !== 'waterCascade' : saved !== '0';
   });
   const [layoutMode, setLayoutMode] = useState(() => (Number(localStorage.getItem('sl_layout_mode')) === 2 ? 2 : 1));
+  const [activeView, setActiveView] = useState(() => localStorage.getItem('sl_active_view') === 'page' ? 'page' : 'studio');
   const [dimensionMode, setDimensionMode] = useState(() =>
-    ANIMATION_SCENE_IDS.includes(settings.scene) || localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d'
+    isCinematicScene(settings.scene) || localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d'
   );
   const [soundOn, setSoundOn] = useState(true);
 
@@ -414,7 +458,17 @@ export default function App() {
         audioRef.current?.triggerCollision(ev);
       });
     }
+    const activeIdea = resolveIdea(viralIdeaIdRef.current, nextSettings.seed, viralCategoryRef.current);
+    const isBrawl = sceneDef.id === 'ballBrawl';
+    const isSmooth = nextSettings.motionProfile === 'hyper-smooth';
+    const isHyper = !isSmooth && (activeIdea?.category === 'hyperdynamic' || nextSettings.scene === 'viralHyperLoop');
+    // Ball Brawl has its own camera, shake and HUD; keep the reference animation exact.
+    directorRef.current = isBrawl ? null : createDirector(
+      `${nextSettings.seed}|${nextSettings.scene}|${nextSettings.palette}|${activeIdea?.category || ''}|${nextSettings.motionProfile || ''}`,
+      { category: activeIdea?.category || '', profile: isSmooth ? 'hyper-smooth' : isHyper ? 'hyperdynamic' : 'cinematic', loopSec: 8 }
+    );
     const scene = sceneRef.current;
+    scene.hideFrequencyOverlay = isBrawl;
     const res = RESOLUTIONS[nextSettings.resolution] || RESOLUTIONS['1080p'];
     const config = {
       ...nextSettings,
@@ -423,7 +477,8 @@ export default function App() {
       palette: PALETTES[nextSettings.palette % PALETTES.length],
     };
     scene.init(nextSettings.seed, config);
-    if (ANIMATION_SCENE_IDS.includes(sceneDef.id)) {
+    sceneClockRef.current = 0;
+    if (isCinematicScene(sceneDef.id) && !cinematicErrorRef.current) {
       try {
         if (!cinematicRendererRef.current) cinematicRendererRef.current = new CinematicRenderer();
         cinematicRendererRef.current.setScene({
@@ -455,8 +510,18 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     const activeSceneId = settingsRef.current.scene;
     const cinematic = cinematicRendererRef.current;
+    const dir = directorRef.current?.sample(recordElapsedRef.current || 0) || { zoom: 1, panX: 0, panY: 0, shake: 0, flash: 0 };
+    const shake = dir.shake || 0;
+    const sx = shake ? (Math.sin((recordElapsedRef.current||0)*47) * shake) : 0;
+    const sy = shake ? (Math.cos((recordElapsedRef.current||0)*53) * shake) : 0;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const z = dir.zoom || 1;
+    ctx.translate(canvas.width * 0.5 + sx, canvas.height * 0.5 + sy);
+    ctx.scale(z, z);
+    ctx.translate(-canvas.width * (0.5 + (dir.panX || 0)), -canvas.height * (0.5 + (dir.panY || 0)));
     let renderedCinematically = false;
-    if (dimensionModeRef.current === '3d' && ANIMATION_SCENE_IDS.includes(activeSceneId) && cinematic?.activeSceneId === activeSceneId) {
+    if (dimensionModeRef.current === '3d' && isCinematicScene(activeSceneId) && cinematic?.activeSceneId === activeSceneId) {
       try {
         ctx.drawImage(cinematic.render(), 0, 0, canvas.width, canvas.height);
         renderedCinematically = true;
@@ -470,6 +535,14 @@ export default function App() {
       }
     }
     if (!renderedCinematically) scene.render(ctx, canvas.width, canvas.height, alpha);
+    ctx.restore();
+    drawDirectorOverlay(ctx, canvas.width, canvas.height, dir);
+    if (dir.flash > 0.001) {
+      ctx.save();
+      ctx.fillStyle = `rgba(255,255,255,${dir.flash})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
     // Draw the viral hook into the recorded canvas itself for the first moments.
     const hook = hookOverlayRef.current;
     if (hook.text && recorderRef.current?.isRecording()) {
@@ -511,10 +584,23 @@ export default function App() {
     const loop = new FixedLoop({
       fps: 60,
       update: (dt, time) => {
-        sceneRef.current?.update(dt, time);
+        // Director samples wall-clock time so freeze/slowmo holds stay predictable.
+        const dir = directorRef.current?.sample(recordElapsedRef.current || 0);
+        const speedMul = dir?.speedMul ?? 1;
+        const sdt = dt * speedMul;
+        // Let scene scripts react to the same anticipation/payoff track (optional).
+        if (sceneRef.current && dir) sceneRef.current._director = dir;
+        // Scene clock advances with the directed speed, so slow-mo actually slows the scene.
+        sceneClockRef.current = (sceneClockRef.current || 0) + sdt;
+        const stime = sceneClockRef.current;
+        sceneRef.current?.update(sdt, stime);
         const sceneId = settingsRef.current.scene;
-        if (dimensionModeRef.current === '3d' && ANIMATION_SCENE_IDS.includes(sceneId) && cinematicRendererRef.current?.activeSceneId === sceneId) {
-          cinematicRendererRef.current.update(dt, time, settingsRef.current);
+        if (dimensionModeRef.current === '3d' && isCinematicScene(sceneId) && cinematicRendererRef.current?.activeSceneId === sceneId) {
+          cinematicRendererRef.current.update(sdt, stime, settingsRef.current);
+        }
+        // Keep a wall-clock elapsed for director pacing even when not recording.
+        if (!recorderRef.current?.isRecording()) {
+          recordElapsedRef.current = (recordElapsedRef.current || 0) + dt;
         }
       },
       render: (alpha) => {
@@ -522,6 +608,8 @@ export default function App() {
       },
       onFrame: () => {
         if (recorderRef.current?.isRecording()) {
+          recorderRef.current?.requestFrame?.();
+          renderedFramesRef.current += 1;
           const elapsed = (performance.now() - recordStartTimeRef.current) / 1000;
           recordElapsedRef.current = elapsed;
           const whole = elapsed | 0;
@@ -580,7 +668,7 @@ export default function App() {
     applyResolution(settings.resolution);
     initScene(settings);
     renderFrame(1); // canvas clear on resize/scene change
-  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.seamlessLoop, settings.duration, applyResolution, initScene, renderFrame]);
+  }, [authed, settings.seed, settings.scene, settings.palette, settings.resolution, settings.seamlessLoop, settings.duration, settings.battleMode, viralIdeaId, viralCategory, applyResolution, initScene, renderFrame]);
 
   // Debounce tuning sliders (speed/gravity/count/size) to avoid stutter/flicker while dragging.
   useEffect(() => {
@@ -605,6 +693,14 @@ export default function App() {
   }, [settings, videoNumber, viralIdeaId, viralCategory]);
 
   const updateSetting = (key, value) => setSettings(s => ({ ...s, [key]: value }));
+  const updateBallBrawlConfig = (rawCfg) => {
+    const nextCfg = rawCfg ? mergeBallBrawlConfig(rawCfg) : mergeBallBrawlConfig(DEFAULT_BALL_BRAWL);
+    const next = { ...settingsRef.current, scene: 'ballBrawl', ballBrawl: nextCfg, hookText: nextCfg.hook || '' };
+    settingsRef.current = next;
+    setSettings(next);
+    initScene(next);
+    setStatus('Ball Brawl Studio settings updated.');
+  };
 
   const stopFrequencyFocus = useCallback(() => {
     if (freqFocusTimerRef.current) { clearTimeout(freqFocusTimerRef.current); freqFocusTimerRef.current = null; }
@@ -640,7 +736,8 @@ export default function App() {
     if (String(s.hookText || '').trim()) return String(s.hookText).trim().slice(0, 90);
     const animationPreset = findAnimationPreset(s);
     if (animationPreset || s.scene === 'waterCascade') {
-      return `${(animationPreset?.subject || getScene(s.scene).name).toUpperCase()} IN MOTION`.slice(0, 90);
+      const suffix = s.motionProfile === 'hyper-smooth' ? ' — HYPER SMOOTH' : ' IN MOTION';
+      return `${(animationPreset?.subject || getScene(s.scene).name).toUpperCase()}${suffix}`.slice(0, 90);
     }
     const idea = ideaForSettings(s);
     return ideaHook(idea, {
@@ -667,7 +764,7 @@ export default function App() {
       : `Viral idea selected: ${VIRAL_IDEA_MAP[next]?.title || next}`);
   };
   const prepareAnimationSelection = (sceneId) => {
-    const mode = ANIMATION_SCENE_IDS.includes(sceneId) ? '3d' : '2d';
+    const mode = isCinematicScene(sceneId) ? '3d' : '2d';
     setDimensionMode(mode);
     dimensionModeRef.current = mode;
     localStorage.setItem('sl_dimension_mode', mode);
@@ -711,12 +808,17 @@ export default function App() {
     localStorage.setItem('sl_layout_mode', String(mode));
   };
 
+  const changeView = (view) => {
+    setActiveView(view);
+    localStorage.setItem('sl_active_view', view);
+  };
+
   const changeDimension = (mode) => {
     if (mode === dimensionMode) return;
     setDimensionMode(mode);
     dimensionModeRef.current = mode;
     localStorage.setItem('sl_dimension_mode', mode);
-    const ids = mode === '3d' ? ANIMATION_SCENE_IDS.map(id => ({ id })) : [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS];
+    const ids = mode === '3d' ? ANIMATION_SCENE_IDS.filter(isCinematicScene).map(id => ({ id })) : [...BASE_SCENE_OPTIONS, ...VIRAL_SCENE_OPTIONS];
     if (!ids.some(s => s.id === settingsRef.current.scene)) {
       updateSetting('scene', ids[0].id);
       setStatus(mode === '3d' ? '3D mode: pick an animated scene below.' : '2D mode: pick a scene below.');
@@ -814,22 +916,95 @@ export default function App() {
     await ensureAudio();
     // Ensure loop running
     if (!loopRef.current?.running) { loopRef.current?.start(); setPlaying(true); }
+    loopRef.current?.setFastTick?.(true);
     const canvas = canvasRef.current;
     const audioStream = audioRef.current?.getRecordStream();
     const hookText = hookForSettingsRef.current(settingsRef.current);
-    hookOverlayRef.current = { text: hookText, startedAt: performance.now(), durationMs: HOOK_OVERLAY_MS };
+    hookOverlayRef.current = { text: settingsRef.current.scene === 'ballBrawl' ? '' : hookText, startedAt: performance.now(), durationMs: HOOK_OVERLAY_MS };
     audioRef.current?.startBackingTrack?.({ loop: true });
     const rec = new Recorder({ canvas, audioStream, fps: 60 });
     recorderRef.current = rec;
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
     lastThumbSampleRef.current = 0;
 
-    rec.onStop = async ({ blob, mimeType, durationMs, videoWidth, videoHeight }) => {
+    rec.onStop = async ({ blob: rawBlob, mimeType: rawMimeType, durationMs: rawDurationMs, videoWidth, videoHeight }) => {
+      // Keep the worker ticker alive between batch items so Chromium does not
+      // throttle canvas capture when the batch resumes the next video.
+      if (!batchRef.current.active) loopRef.current?.setFastTick?.(false);
       audioRef.current?.stopBackingTrack?.();
+      if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
       setRecording(false);
+      let blob = rawBlob;
+      let mimeType = rawMimeType;
+      const targetDurationMs = effectiveDuration(settingsRef.current) * 1000;
+      const durationMs = Math.min(Math.max(Number(rawDurationMs) || targetDurationMs, 1), targetDurationMs);
+      const capturedFrames = renderedFramesRef.current;
       recordElapsedRef.current = 0;
       recordElapsedUiRef.current = 0;
       setRecordElapsed(0);
+      // Background tabs throttle animation frames. Repair sparse captures into
+      // a constant-frame-rate MP4 instead of uploading a malformed WebM.
+      const expectedFrames = Math.max(30, Math.round(durationMs / 1000 * 3));
+      if (capturedFrames < expectedFrames) {
+        try {
+          setStatus(`Repairing sparse capture (${capturedFrames} frames)...`);
+          let timer = null;
+          blob = await Promise.race([
+            repairToMp4(blob, durationMs, (p) => setFfmpegProgress(p)),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                killFfmpeg();
+                reject(new Error('MP4 repair timed out (ffmpeg worker reset).'));
+              }, 45000);
+            }),
+          ]).finally(() => { if (timer) clearTimeout(timer); });
+          mimeType = 'video/mp4';
+          setStatus('Recording repaired to MP4.');
+        } catch (e) {
+          const message = `Sparse recording could not be repaired (${capturedFrames} frames): ${e?.message || e}`;
+          setError(message);
+          setStatus(message);
+          if (batchRef.current.active) {
+            const idx = batchRef.current.index;
+            const items = [...batchRef.current.items];
+            const retries = ((items[idx]?.retries || 0) + 1);
+            if (items[idx]) { items[idx].status = 'active'; items[idx].retries = retries; }
+            batchRef.current.items = items;
+            setBatchItems([...items]);
+            persistBatchState({ active: true, index: idx, items });
+            if (retries <= 2) {
+              // Re-record this item instead of aborting the whole batch.
+              setStatus(`Sparse capture on item ${idx + 1}; retrying recording (${retries}/2)...`);
+              setTimeout(() => {
+                if (!batchRef.current.active) return;
+                const item = batchRef.current.items[idx];
+                const retrySettings = {
+                  ...settingsRef.current,
+                  ...batchAnimationSettings(item),
+                  resolution: 'shorts',
+                  duration: effectiveDuration({ ...settingsRef.current, ...batchAnimationSettings(item) }),
+                };
+                settingsRef.current = retrySettings;
+                setSettings(retrySettings);
+                initScene(retrySettings);
+                setTimeout(() => { if (batchRef.current.active) startRecording(); }, 600);
+              }, 1200);
+              return;
+            }
+            if (items[idx]) items[idx].status = 'pending';
+            for (let j = idx + 1; j < items.length; j++) {
+              if (items[j].status === 'queued' || items[j].status === 'active') items[j].status = 'pending';
+            }
+            batchRef.current.active = false;
+            loopRef.current?.setFastTick?.(false);
+            releaseBatchLease();
+            batchRef.current.items = items;
+            setBatchItems([...items]);
+            persistBatchState({ active: false, index: idx, items, stoppedReason: 'repair-failed' });
+          }
+          return;
+        }
+      }
       const url = URL.createObjectURL(blob);
       let thumb = bestThumbRef.current.dataUrl;
       if (!thumb) thumb = canvasToDataUrl(canvas, 'image/jpeg', 0.9);
@@ -923,19 +1098,31 @@ export default function App() {
             const file = new File([blob], fileName, { type: mimeType || 'video/webm' });
             const meta = withAudioCredit(generateMetadata(settingsRef.current, Math.max(1, Number(localStorage.getItem('sl_video_number') || '1')), ideaForCurrent()));
             const thumbnail = thumbYt ? await dataUrlToBlob(thumbYt) : null;
-            const video = await uploadVideo({
-              clientId,
-              file,
-              durationMs,
-              videoWidth,
-              videoHeight,
-              metadata: meta,
-              privacyStatus: ytPrivacy,
-              madeForKids: ytKids,
-              categoryId: ytCategory,
-              thumbnail,
-              onProgress: (p) => setYtProgress(p),
-            });
+            let video = null;
+            let lastUploadError = null;
+            for (let attempt = 1; attempt <= 2 && !video; attempt++) {
+              try {
+                if (attempt > 1) setYtStatus(`Retrying upload for batch item ${idx + 1}/${items.length} (${attempt}/2)...`);
+                video = await uploadVideo({
+                  clientId,
+                  file,
+                  durationMs,
+                  videoWidth,
+                  videoHeight,
+                  metadata: meta,
+                  privacyStatus: ytPrivacy,
+                  madeForKids: ytKids,
+                  categoryId: ytCategory,
+                  thumbnail,
+                  onProgress: (p) => setYtProgress(p),
+                });
+              } catch (err) {
+                lastUploadError = err;
+                if (isUploadLimitExceeded(err)) throw err;
+                if (attempt === 2) throw err;
+              }
+            }
+            if (!video) throw lastUploadError || new Error('Upload failed');
             if (video?.id && thumbYt) { const n = queueThumbnail(video.id, thumbYt); if (n) setThumbQueueCount(n); }
             uploadedVideoId = video?.id || '';
             if (currentItem) {
@@ -954,6 +1141,7 @@ export default function App() {
                 if (items[j].status === 'queued' || items[j].status === 'active') items[j].status = 'pending';
               }
               batchRef.current.active = false;
+              releaseBatchLease();
               batchRef.current.items = items;
               setBatchItems([...items]);
               persistBatchState({ active: false, index: idx, items, stoppedReason: 'uploadLimitExceeded' });
@@ -991,11 +1179,11 @@ export default function App() {
           const nextItem = items[nextIdx];
           const nextSettings = {
             ...settingsRef.current,
-            seed: nextItem.seed,
-            scene: nextItem.scene || settingsRef.current.scene,
-            palette: nextItem.palette ?? settingsRef.current.palette,
+            ...batchAnimationSettings(nextItem),
+            motionProfile: items[nextIdx].motionProfile || '',
             resolution: 'shorts',
           };
+          prepareAnimationSelection(nextSettings.scene);
           settingsRef.current = nextSettings;
           setSettings(nextSettings);
           applyResolution(nextSettings.resolution);
@@ -1003,16 +1191,21 @@ export default function App() {
           setTimeout(() => { if (batchRef.current.active) startRecording(); }, clientId ? 1200 : 400);
         } else {
           batchRef.current.active = false;
+          loopRef.current?.setFastTick?.(false);
+          releaseBatchLease();
           persistBatchState({ active: false, index: idx, items, stoppedReason: 'complete' });
           setStatus(clientId ? 'Batch complete (recorded + upload attempted).' : 'Batch complete.');
         }
       }
     };
     rec.onError = (e) => {
+      loopRef.current?.setFastTick?.(false);
       setError(`Recording error: ${e?.message || e}`);
       setRecording(false);
       if (batchRef.current.active) {
         batchRef.current.active = false;
+        loopRef.current?.setFastTick?.(false);
+        releaseBatchLease();
         const items = (batchRef.current.items || []).map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
         batchRef.current.items = items;
         setBatchItems([...items]);
@@ -1025,6 +1218,11 @@ export default function App() {
       recordStartTimeRef.current = performance.now();
       recordElapsedRef.current = 0;
       recordElapsedUiRef.current = 0;
+      renderedFramesRef.current = 0;
+      if (recordTimerRef.current) clearTimeout(recordTimerRef.current);
+      // Wall-clock stop: requestAnimationFrame can be throttled to a crawl in
+      // background tabs, so never rely on it to end a Shorts recording.
+      recordTimerRef.current = setTimeout(() => stopRecordingRef.current?.(), effectiveDuration(settingsRef.current) * 1000 + 250);
       setRecordElapsed(0);
       setRecording(true);
       setStatus('Recording...');
@@ -1034,6 +1232,7 @@ export default function App() {
   }, [ensureAudio]);
 
   const stopRecording = useCallback(() => {
+    if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
     recorderRef.current?.stop();
   }, []);
   useEffect(() => { stopRecordingRef.current = stopRecording; }, [stopRecording]);
@@ -1076,17 +1275,17 @@ export default function App() {
     setTimeout(() => startRecording(), 350);
   };
 
-  const startBatch = async (countArg) => {
+  const startBatch = async (countArg, options = {}) => {
+    const smooth = !!options.smooth;
     const n = Number(countArg ?? batchCount);
-    if (!Number.isInteger(n) || n < 1 || n > 50) {
-      setError('Enter a whole number between 1 and 50 for Batch count.');
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      setError('Enter a whole number between 1 and 100 for Batch count.');
       return;
     }
-    try {
-      if (!saveDirHandleRef.current && window.showDirectoryPicker) {
-        saveDirHandleRef.current = await pickSaveDirectory();
-      }
-    } catch {}
+    if (!acquireBatchLease()) {
+      setError('Another app tab is already running a batch. Keep only one SatisfyLoop tab open and stop it there first.');
+      return;
+    }
     const uploads = readBatchUploads();
     const presetOrder = shuffleAnimationPresets();
     const freshPresets = presetOrder.filter(preset => !uploads[batchItemKey(preset.settings)]?.videoId);
@@ -1099,6 +1298,7 @@ export default function App() {
         ...preset.settings,
         presetId: preset.id,
         presetName: preset.name,
+        motionProfile: smooth ? 'hyper-smooth' : '',
         status: i === 0 ? 'active' : 'queued',
         file: prev?.file || '',
         videoId: prev?.videoId || '',
@@ -1121,15 +1321,16 @@ export default function App() {
     const nextSettings = {
       ...settingsRef.current,
       ...batchAnimationSettings(items[startIdx]),
+      motionProfile: smooth ? 'hyper-smooth' : '',
       resolution: 'shorts',
-      duration: shortsDuration(settingsRef.current.duration || 30),
+      duration: effectiveDuration({ ...settingsRef.current, ...batchAnimationSettings(items[startIdx]) }),
     };
     prepareAnimationSelection(nextSettings.scene);
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
     applyResolution(nextSettings.resolution);
     initScene(nextSettings);
-    setStatus(`Batch started: ${n} shorts.`);
+    setStatus(`Batch started: ${n} ${smooth ? 'hyper-smooth ' : ''}shorts.`);
     setTimeout(() => startRecording(), 400);
   };
 
@@ -1137,6 +1338,10 @@ export default function App() {
     const state = readBatchState();
     if (!state?.items?.length) { setError('No saved batch to resume.'); return; }
     if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (!acquireBatchLease()) {
+      setError('Another app tab is already running a batch. Keep only one SatisfyLoop tab open and stop it there first.');
+      return;
+    }
     const uploads = readBatchUploads();
     const items = state.items.map(it => {
       const prev = uploads[batchItemKey(it)] || {};
@@ -1162,8 +1367,9 @@ export default function App() {
     const nextSettings = {
       ...settingsRef.current,
       ...batchAnimationSettings(items[idx]),
+      motionProfile: items[idx].motionProfile || '',
       resolution: 'shorts',
-      duration: shortsDuration(settingsRef.current.duration || 30),
+      duration: effectiveDuration({ ...settingsRef.current, ...batchAnimationSettings(items[idx]) }),
     };
     prepareAnimationSelection(nextSettings.scene);
     settingsRef.current = nextSettings;
@@ -1177,21 +1383,76 @@ export default function App() {
   const startBulkUpload = async () => {
     if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
     if (autoHourlyRef.current) stopAutoHourly();
-    try {
-      if (!saveDirHandleRef.current && window.showDirectoryPicker) {
-        saveDirHandleRef.current = await pickSaveDirectory();
-        setStatus('Save folder selected. Starting batch...');
-      }
-    } catch (e) {
-      // User cancelled or not supported - fall back to browser downloads
-      console.warn('No save folder selected', e);
+    await startBatch(batchCount);
+  };
+
+  const startStyleBatch = async () => {
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (autoHourlyRef.current) stopAutoHourly();
+    await startBatch(batchCount);
+  };
+
+  const startHyperSmoothBatch = async () => {
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (autoHourlyRef.current) stopAutoHourly();
+    await startBatch(batchCount, { smooth: true });
+  };
+
+  const startBallBrawlBatch = async () => {
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (autoHourlyRef.current) stopAutoHourly();
+    const n = Number(batchCount);
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      setError('Enter a whole number between 1 and 100 for Batch count.');
+      return;
     }
-    setBatchCount(50);
-    startBatch(50);
+    if (!acquireBatchLease()) {
+      setError('Another app tab is already running a batch. Keep only one SatisfyLoop tab open and stop it there first.');
+      return;
+    }
+    const uploads = readBatchUploads();
+    const items = BALL_BRAWL_BATCH_ITEMS.slice(0, Math.min(n, BALL_BRAWL_BATCH_ITEMS.length)).map((ep, i) => {
+      const key = batchItemKey(ep);
+      const prev = uploads[key];
+      return {
+        ...ep,
+        status: i === 0 ? 'active' : 'queued',
+        file: prev?.file || '',
+        videoId: prev?.videoId || '',
+      };
+    });
+    let startIdx = 0;
+    while (startIdx < items.length && items[startIdx].videoId) { items[startIdx].status = 'uploaded'; startIdx++; }
+    if (startIdx >= items.length) {
+      setBatchItems(items);
+      persistBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
+      setStatus('Ball Brawl batch complete: all 50 episodes already uploaded.');
+      return;
+    }
+    items[startIdx].status = 'active';
+    for (let i = startIdx + 1; i < items.length; i++) if (!items[i].videoId) items[i].status = 'queued';
+    batchRef.current = { active: true, items, index: startIdx };
+    setBatchItems([...items]);
+    persistBatchState({ active: true, index: startIdx, items, series: 'ballBrawl' });
+    const nextSettings = {
+      ...settingsRef.current,
+      ...batchAnimationSettings(items[startIdx]),
+      resolution: 'shorts',
+      duration: effectiveDuration({ ...settingsRef.current, ...batchAnimationSettings(items[startIdx]) }),
+    };
+    prepareAnimationSelection(nextSettings.scene);
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    applyResolution(nextSettings.resolution);
+    initScene(nextSettings);
+    setStatus(`Ball Brawl batch started: episode ${startIdx + 1}/${items.length}.`);
+    setTimeout(() => startRecording(), 400);
   };
 
   const stopBatch = () => {
     batchRef.current.active = false;
+    loopRef.current?.setFastTick?.(false);
+    releaseBatchLease();
     setBatchItems(items => {
       const next = items.map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
       persistBatchState({ active: false, index: batchRef.current.index || 0, items: next, stoppedReason: 'user' });
@@ -1561,6 +1822,10 @@ export default function App() {
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="view-toggle" role="group" aria-label="App view">
+              <button type="button" className={activeView === 'studio' ? 'active' : ''} onClick={() => changeView('studio')} aria-pressed={activeView === 'studio'} title="Motion studio">Studio</button>
+              <button type="button" className={activeView === 'page' ? 'active' : ''} onClick={() => changeView('page')} aria-pressed={activeView === 'page'} title="SatisfyLoop Orb Clash page">Orb Clash <span>NEW</span></button>
+            </div>
             <div className="mode-toggle" role="group" aria-label="Dimension mode">
               <button type="button" className={dimensionMode === '2d' ? 'active' : ''} onClick={() => changeDimension('2d')} aria-pressed={dimensionMode === '2d'} title="2D scenes">◈ 2D</button>
               <button type="button" className={dimensionMode === '3d' ? 'active' : ''} onClick={() => changeDimension('3d')} aria-pressed={dimensionMode === '3d'} title="3D scenes">◉ 3D</button>
@@ -1637,6 +1902,20 @@ export default function App() {
             {(lastRecording.thumbnailYt || lastRecording.thumbnail) && <img src={lastRecording.thumbnailYt || lastRecording.thumbnail} alt="Recording thumbnail" style={{width:'100%',marginTop:10,borderRadius:8,border:'1px solid var(--line)'}} />}
           </div>
         )}
+
+        {activeView === 'page' && (
+          <section className="page-tab" aria-label="SatisfyLoop Orb Clash page">
+            <div className="page-tab-bar">
+              <strong>Orb Clash</strong>
+              <span className="meta">Standalone SatisfyLoop page</span>
+              <div className="page-tab-actions">
+                <button type="button" className="btn" onClick={() => changeView('studio')}>Back to Studio</button>
+                <a className="btn" href="./satisfyloop/index.html" target="_blank" rel="noreferrer">Open in new tab</a>
+              </div>
+            </div>
+            <iframe className="page-tab-frame" src="./satisfyloop/index.html" title="SatisfyLoop Orb Clash" />
+          </section>
+        )}
       </main>
 
       <aside className="sidebar" aria-label="Controls">
@@ -1646,6 +1925,37 @@ export default function App() {
             <h2>Shape your loop</h2>
           </div>
           <span className="sidebar-count">400</span>
+        </div>
+        <button type="button" className="btn" style={{ width: '100%', marginBottom: 9 }} onClick={() => changeView(activeView === 'page' ? 'studio' : 'page')}>
+          {activeView === 'page' ? 'Back to Studio' : 'Open Orb Clash Page'}
+        </button>
+        <div className="quick-upload">
+          <div className="quick-upload-title"><h3>YouTube Upload</h3><span>Available here and in Orb Clash</span></div>
+          <input
+            className="quick-upload-id"
+            type="text"
+            value={ytClientId}
+            onChange={e => saveYtClientId(e.target.value)}
+            placeholder="Google OAuth Client ID"
+            aria-label="YouTube OAuth Client ID (quick upload)"
+          />
+          <div className="row" style={{ marginBottom: 6 }}>
+            <button className="btn primary" onClick={handleUpload} disabled={!lastRecording || recording || !!ffmpegBusy}>Upload to YouTube</button>
+            <button className="btn" onClick={authorizeYouTube} disabled={!ytClientId || ytAuthBusy}>{ytAuthBusy ? 'Connecting…' : 'Connect YouTube'}</button>
+          </div>
+          <div className="meta">
+            {lastRecording ? `Ready: ${lastRecording.name}` : 'Record a video first. Add your OAuth Client ID below if not connected.'}
+          </div>
+          <div className="row" style={{ marginTop: 8, alignItems: 'center' }}>
+            <label className="meta" style={{ whiteSpace: 'nowrap' }}>Videos</label>
+            <input type="number" min="1" max="100" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+          </div>
+          <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
+          <button className="btn primary" style={{ width: '100%', marginTop: 8 }} onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
+          {ytProgress !== null && <div className="progress" style={{ marginTop: 8 }}><div style={{ width: `${Math.round(ytProgress * 100)}%` }} /></div>}
+          {ytStatus && <div className="notice success" style={{ marginTop: 8 }}>{ytStatus}</div>}
+          {ytAuthStatus && <div className="notice success" style={{ marginTop: 8 }}>{ytAuthStatus}</div>}
         </div>
         <details className="panel" open>
           <summary><span className="panel-title">Animation Library <span className="badge">{ANIMATION_PRESETS.length}</span></span></summary>
@@ -1691,6 +2001,17 @@ export default function App() {
               </button>
             ))}
           </div>
+          {settings.scene === 'softBallBattle' && (
+            <div className="row" style={{ marginTop: 10, alignItems: 'center' }}>
+              <label htmlFor="battle-mode" style={{ marginRight: 8 }}>Battle Mode</label>
+              <select id="battle-mode" value={settings.battleMode || 'auto'} onChange={e => updateSetting('battleMode', e.target.value)}>
+                <option value="auto">Auto (rotate 1v1 / Duo / Tag)</option>
+                <option value="1v1">1 on 1</option>
+                <option value="duo">Duo (2v2)</option>
+                <option value="tag">Tag Team</option>
+              </select>
+            </div>
+          )}
           </div>
         </details>
 
@@ -1759,7 +2080,7 @@ export default function App() {
           </div>
           <div className="field">
             <label>Search ideas <strong>{filteredViralIdeas.length} shown</strong></label>
-            <input type="text" value={viralQuery} onChange={e => setViralQuery(e.target.value)} placeholder="marble, guess, 0% vs 100%, race..." aria-label="Search viral ideas" />
+            <input type="text" value={viralQuery} onChange={e => setViralQuery(e.target.value)} placeholder="hyperdynamic, whip pan, marble, guess, race..." aria-label="Search viral ideas" />
           </div>
           <div className="field">
             <label>Category</label>
@@ -1934,6 +2255,23 @@ export default function App() {
           </div>
         </details>
 
+        {settings.scene === 'ballBrawl' && (
+          <BallBrawlSettings
+            cfg={mergeBallBrawlConfig(settings.ballBrawl)}
+            onChange={updateBallBrawlConfig}
+            onRandomizeStyle={() => {
+              const seed = Math.floor(Math.random() * 900000) + 100000;
+              const cfg = variantBallBrawl(settingsRef.current.ballBrawl, seed);
+              cfg.smooth = 'on';
+              const next = { ...settingsRef.current, seed: String(seed), scene: 'ballBrawl', ballBrawl: cfg, hookText: cfg.hook || '' };
+              settingsRef.current = next;
+              setSettings(next);
+              initScene(next);
+              setStatus(`Randomized Ball Brawl style: ${cfg.mode} · ${cfg.arena} · ${cfg.style}.`);
+            }}
+          />
+        )}
+
         <details className="panel">
           <summary><span className="panel-title">Export</span></summary>
           <div className="panel-body">
@@ -1960,12 +2298,17 @@ export default function App() {
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
           <div className="row" style={{marginBottom:10}}>
-            <input type="number" min="1" max="50" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+            <input type="number" min="1" max="100" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
             {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
-          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save 50 Shorts</button>
+          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
+          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
+          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save {batchCount} Shorts</button>
           {(() => {
-            const saved = savedBatch;
+            const saved = batchItems.length
+              ? { items: batchItems, stoppedReason: readBatchState()?.stoppedReason }
+              : savedBatch;
             const pending = saved?.items?.filter(it => !it.videoId && it.status !== 'uploaded').length || 0;
             const uploaded = saved?.items?.filter(it => it.videoId || it.status === 'uploaded').length || 0;
             if (!saved?.items?.length || batchRef.current.active) return null;
@@ -1994,7 +2337,7 @@ export default function App() {
           </div>
         </details>
 
-        <details className="panel">
+        <details className="panel" open>
           <summary><span className="panel-title">YouTube Upload</span></summary>
           <div className="panel-body">
           <div className="field">

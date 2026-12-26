@@ -7,6 +7,8 @@ import { gearPendulum } from './GearPendulum.js';
 import { morphingShapes } from './MorphingShapes.js';
 import { marbleRun } from './MarbleRun.js';
 import { waterCascade } from './WaterCascade.js';
+import { softBallBattle } from './SoftBallBattle.js';
+import { ballBrawl } from './BallBrawl.js';
 import { TREND_VARIANTS } from './trendCatalog.js';
 import { createTrendScene } from './TrendScene.js';
 import { THREE_D_SCENES } from './ThreeDScenes.js';
@@ -22,6 +24,8 @@ export const BASE_SCENES = [
   morphingShapes,
   marbleRun,
   waterCascade,
+  softBallBattle,
+  ballBrawl,
 ];
 
 export const TREND_SCENES = TREND_VARIANTS.map(v => createTrendScene(v));

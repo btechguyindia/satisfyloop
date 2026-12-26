@@ -1,5 +1,6 @@
 import { SCENE_MAP } from '../scenes/index.js';
 import { findAnimationPreset } from '../scenes/animationPresets.js';
+import { ballBrawlMeta } from '../scenes/ballBrawlConfig.js';
 import { PALETTES } from '../utils/palettes.js';
 import { SCALES } from '../utils/scales.js';
 import { ideaTitle, ideaTags, ideaDescription, ideaHook } from '../ideas/viralIdeas.js';
@@ -12,12 +13,30 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
   const durationLabel = settings.duration >= 60 ? `${Math.round(settings.duration / 60)} min` : `${settings.duration}s`;
   const num = Math.max(1, Number(videoNumber) || 1);
 
+  if (settings.scene === 'ballBrawl') {
+    const brawl = ballBrawlMeta(settings);
+    const oneMin = settings.duration >= 55;
+    const title = `Ball Brawl ${oneMin ? '(1 Min) ' : ''}#${num}: ${brawl.cfg.teams[0].name} vs ${brawl.cfg.teams[1].name} (${brawl.cfg.mode}) 🏆 #Shorts`;
+    const tags = [
+      'ball brawl', 'soft ball battle', 'jelly balls', 'ball fighting animation',
+      '1v1', 'duo', 'tag team', brawl.cfg.mode.toLowerCase(), brawl.cfg.arena,
+      'emoji', 'points', 'winner ball', 'satisfying', 'shorts', 'youtube shorts',
+    ];
+    return {
+      title: title.slice(0, 100),
+      description: `${brawl.description}\n\nEpisode ${num} · ${durationLabel} · 9:16 60fps\nCreated with SatisfyLoop — procedural animation, no AI-generated video.`,
+      tags,
+      hook: settings.hookEnabled && settings.hookText?.trim() ? settings.hookText.trim().slice(0, 90) : brawl.hook.slice(0, 90),
+    };
+  }
+
   const animationPreset = findAnimationPreset(settings);
   if (animationPreset || settings.scene === 'waterCascade') {
+    const smooth = settings.motionProfile === 'hyper-smooth';
     const subject = animationPreset?.subject || scene?.name || 'Satisfying animation';
     const presetName = animationPreset?.name || subject;
     const treatment = animationPreset ? presetName.replace(`${subject} — `, '') : '';
-    const title = `${subject}: ${treatment || 'Satisfying Flow'} | Oddly Satisfying${isShort ? ' #Shorts' : ''}`;
+    const title = `${subject}: ${treatment || 'Satisfying Flow'}${smooth ? ' · Hyper Smooth' : ''} | Oddly Satisfying${isShort ? ' #Shorts' : ''}`;
     const tags = [
       subject.toLowerCase(),
       presetName.toLowerCase(),
@@ -25,6 +44,8 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
       'satisfying animation',
       'procedural animation',
       'relaxing visuals',
+      smooth ? 'hyper smooth' : '',
+      smooth ? 'satisfying loop' : '',
       isShort ? 'youtube shorts' : '',
     ].filter(Boolean);
     const description = [
@@ -44,7 +65,7 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
       title: title.slice(0, 100),
       description: description.slice(0, 5000),
       tags: tags.slice(0, 30),
-      hook: `${subject.toUpperCase()} IN MOTION`.slice(0, 90),
+      hook: `${subject.toUpperCase()}${smooth ? ' — HYPER SMOOTH' : ' IN MOTION'}`.slice(0, 90),
     };
   }
 

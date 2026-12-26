@@ -1,0 +1,102 @@
+// 50 distinct Ball Brawl Studio episodes for the dedicated series batch.
+// Each item carries the complete Ball Brawl Studio settings snapshot so a
+// resumed batch reproduces the exact teams, arena, style, mode and seed.
+import { defaultSettings } from '../utils/presets.js';
+import {
+  BALL_BRAWL_MODES,
+  BALL_BRAWL_ARENAS,
+  BALL_BRAWL_STYLES,
+  BALL_BRAWL_TYPES,
+  makeBbRng,
+  mergeBallBrawlConfig,
+} from './ballBrawlConfig.js';
+
+const TEAM_WORDS_A = ['Jelly', 'Gum', 'Turbo', 'Fizz', 'Mango', 'Comet', 'Pickle', 'Bubble', 'Waffle', 'Soda', 'Pudding', 'Marshmallow'];
+const TEAM_WORDS_B = ['Jets', 'Giants', 'Rockets', 'Squad', 'Bandits', 'Wizards', 'Comets', 'Crew', 'Bouncers', 'Smashes', 'Heroes', 'Champs'];
+const FIGHTER_NAMES = ['Pip', 'Mochi', 'Zed', 'Bloop', 'Nix', 'Tofu', 'Bean', 'Dash', 'Rex', 'Kiki', 'Momo', 'Mochi', 'Sprout', 'Puff', 'Goo', 'Jellybean'];
+const COLORS = ['#ff5d8f', '#3bceac', '#ff9f1c', '#4d96ff', '#b76cfd', '#ffd23f', '#ff595e', '#8ac926'];
+const EMOJIS = ['🍓', '🍑', '🥝', '🫐', '🍋', '🥑', '🍩', '🌶️', '🍉', '🍒', '🥥', '🍊'];
+const BACKGROUNDS = ['#241b4b', '#0f3b57', '#4a1942', '#123c2e', '#4b2313', '#1b2a5b'];
+const HOOKS = ['Who will win? 👀', 'Pick your team! 😄', 'Watch to the end! 🏆', 'Smash to the finish! 🥊', 'Comment your pick! 💥'];
+const CTAS = ['Who should fight next? Comment!', 'Did your pick win? Tell us!', 'More bouncy battles soon!', 'Subscribe for more brawls!'];
+
+export const BALL_BRAWL_EPISODE_COUNT = 50;
+
+export function buildBallBrawlEpisode(index) {
+  const i = Math.max(0, Math.min(BALL_BRAWL_EPISODE_COUNT - 1, index | 0));
+  const seed = 90000 + i * 17;
+  const R = makeBbRng(seed * 31 + 7);
+  const pick = arr => arr[(R() * arr.length) | 0];
+  const take = arr => arr.splice((R() * arr.length) | 0, 1)[0];
+  const names = [...FIGHTER_NAMES];
+  const colors = [...COLORS];
+  const teamHues = [take(colors), take(colors)];
+
+  const cfg = mergeBallBrawlConfig({
+    mode: BALL_BRAWL_MODES[i % BALL_BRAWL_MODES.length],
+    best: i % 7 === 0 ? 2 : 1,
+    // Fully randomized style, arena, palette and physics from each episode's seed.
+    arena: BALL_BRAWL_ARENAS[(R() * BALL_BRAWL_ARENAS.length) | 0],
+    style: BALL_BRAWL_STYLES[(R() * BALL_BRAWL_STYLES.length) | 0],
+    seed,
+    speed: +(0.85 + R() * 0.45).toFixed(2),
+    gravity: [600, 750, 900, 1050, 1200][(R() * 5) | 0],
+    bounce: [0.8, 0.88, 0.95, 1][(R() * 4) | 0],
+    wobble: +(0.7 + R() * 0.9).toFixed(2),
+    particles: +(0.7 + R() * 0.9).toFixed(2),
+    zoom: +(0.94 + R() * 0.16).toFixed(2),
+    bg: BACKGROUNDS[(R() * BACKGROUNDS.length) | 0],
+    music: +(0.15 + R() * 0.4).toFixed(2),
+    sfx: +(0.45 + R() * 0.5).toFixed(2),
+    countdown: 2,
+    length: 12,
+    tag: 5 + ((R() * 5) | 0),
+    format: '9:16',
+    fps: 60,
+    vary: 'off',
+    events: 'on',
+    endcard: R() < 0.75 ? 'on' : 'off',
+    smooth: 'on',
+    hook: HOOKS[i % HOOKS.length],
+    cta: CTAS[i % CTAS.length],
+    teams: [0, 1].map(t => ({
+      name: `${TEAM_WORDS_A[(i + t * 5) % TEAM_WORDS_A.length]} ${TEAM_WORDS_B[(i * 3 + t * 4) % TEAM_WORDS_B.length]}`,
+      color: teamHues[t],
+      f: [0, 1].map(k => ({
+        name: take(names) || pick(FIGHTER_NAMES),
+        color: teamHues[t],
+        type: BALL_BRAWL_TYPES[(i + t * 3 + k * 2) % BALL_BRAWL_TYPES.length],
+        emoji: pick(EMOJIS),
+        size: +(0.9 + R() * 0.25).toFixed(2),
+        speed: +(0.9 + R() * 0.3).toFixed(2),
+        power: +(0.9 + R() * 0.3).toFixed(2),
+        defense: +(0.9 + R() * 0.2).toFixed(2),
+      })),
+    })),
+  });
+
+  return {
+    ...defaultSettings(String(seed)),
+    scene: 'ballBrawl',
+    ballBrawlSeries: true,
+    ballBrawlEpisode: i + 1,
+    presetId: `ballBrawl1min-ep-${String(i + 1).padStart(2, '0')}`,
+    presetName: `Ball Brawl 1 Min #${i + 1} — ${cfg.mode} ${cfg.arena}`,
+    ballBrawl: cfg,
+    resolution: 'shorts',
+    duration: 60,
+    motionProfile: '',
+    hookText: cfg.hook,
+  };
+}
+
+export const BALL_BRAWL_BATCH_ITEMS = Array.from({ length: BALL_BRAWL_EPISODE_COUNT }, (_, i) => buildBallBrawlEpisode(i));
+
+export function ballBrawlBatchItemKey(item) {
+  if (item?.ballBrawlSeries || item?.scene === 'ballBrawl') return `ballBrawl|${item.seed}`;
+  return `${item.scene}|${item.palette}|${item.seed}`;
+}
+
+export function batchBallBrawlSettings(item) {
+  return item?.ballBrawl ? { ...item } : {};
+}

@@ -1,0 +1,173 @@
+// Guess the song - irregular playhead, held listens, then the reveal.
+export const viralGuessSong = defineScene('viralGuessSong', 'Guess the Song?',
+  'A rotating playhead taps tuning orbs around a glowing question mark.',
+  ({ rng, cfg, palette, emit }) => {
+    const n = 10;
+    const gap = (a, b) => a + rng() * (b - a);
+    const pattern = [0, 2, 4, 7, 9, 7, 4, 2, 5, 7];
+    let orbs = [];
+    let angle = -Math.PI / 2;
+    let last = -1;
+    let clock = 0;
+    let round = 0;
+    let holdUntil = 0;
+    let nextHold = gap(2.5, 4.5);
+    let revealAt = gap(10.5, 12.5);
+    let endAt = 0;
+    let revealed = false;
+    let banner = null;
+    let ring = 0;
+    let flourish = [];
+
+    function startRound() {
+      orbs = Array.from({ length: n }, (_, i) => ({
+        phase: (i / n) * Math.PI * 2 - Math.PI / 2,
+        pulse: 0, hit: 0, color: colorOf(palette, i),
+      }));
+      angle = -Math.PI / 2;
+      last = -1;
+      clock = 0;
+      holdUntil = 0;
+      nextHold = gap(2.3, 4.4);
+      revealAt = gap(9.8, 12);
+      endAt = revealAt + gap(2.6, 3.4);
+      revealed = false;
+      banner = { text: 'LISTEN...', until: 1.5 };
+      ring = 0;
+      flourish = [];
+      round++;
+    }
+
+    startRound();
+
+    return {
+      update(dt, time, { dir }) {
+        clock += dt;
+
+        // global director drives speed changes on top of the scene's own held listens
+        const energy = dir?.energy ?? 1;
+        const anticipation = dir?.anticipation ?? 0;
+        const payoff = dir?.payoff ?? 0;
+        let speed = 1.05 * (0.55 + energy * 0.7) * (1 - anticipation * 0.6) * (1 + payoff * 0.5);
+        if (clock < holdUntil) speed *= 0.2;
+        if (clock >= nextHold && !revealed) {
+          holdUntil = clock + gap(0.35, 0.8);
+          nextHold = clock + gap(2.6, 5.2);
+        }
+
+        const prev = angle;
+        angle += speed * (cfg.speed || 1) * dt;
+
+        for (let i = 0; i < n; i++) {
+          const a = orbs[i].phase;
+          const crossed = (prev <= a && angle > a) || (prev <= a + Math.PI * 2 && angle > a + Math.PI * 2);
+          if (crossed && last !== i) {
+            last = i;
+            orbs[i].pulse = 1;
+            orbs[i].hit = 1;
+            emit({
+              type: 'collision',
+              velocity: 0.42,
+              value: pattern[i % pattern.length] / 12,
+              range: 24,
+              pitch: pattern[i % pattern.length] / 12,
+              gain: 0.65,
+              pan: Math.cos(a) * 0.4,
+            });
+          }
+        }
+        if (angle > Math.PI * 1.5) angle -= Math.PI * 2;
+
+        if (!revealed && clock >= revealAt) {
+          revealed = true;
+          ring = 1;
+          banner = { text: 'GOT IT?', until: clock + 2 };
+          flourish = [0, 0.11, 0.24, 0.42];
+        }
+        for (let i = flourish.length - 1; i >= 0; i--) {
+          flourish[i] -= dt;
+          if (flourish[i] <= 0) {
+            flourish.splice(i, 1);
+            const semi = [0, 4, 7, 12][i % 4];
+            emit({ type: 'collision', velocity: 0.85, value: semi / 24, range: 24, pitch: semi / 24, gain: 0.75, pan: (i - 1.5) * 0.3 });
+          }
+        }
+        ring = damp(ring, 0, 2, dt);
+        for (const o of orbs) {
+          o.pulse = damp(o.pulse, 0, 5.5, dt);
+          o.hit = damp(o.hit, 0, 10, dt);
+        }
+        if (clock >= endAt) startRound();
+      },
+
+      render(c, w, h) {
+        const cx = w / 2, cy = h * 0.54, R = Math.min(w, h) * 0.3;
+        const tone = colorOf(palette, revealed ? 3 : 1);
+
+        // target orb glows before the playhead reaches it
+        let target = null;
+        let best = Infinity;
+        for (const o of orbs) {
+          let d = o.phase - angle;
+          while (d < 0) d += Math.PI * 2;
+          if (d < best) { best = d; target = o; }
+        }
+
+        c.save();
+        c.strokeStyle = rgba(tone, 0.12);
+        c.lineWidth = 2;
+        c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc(cx, cy, R * 0.58, 0, Math.PI * 2); c.stroke();
+        c.restore();
+
+        for (const o of orbs) {
+          const x = cx + Math.cos(o.phase) * R;
+          const y = cy + Math.sin(o.phase) * R;
+          const focus = o === target ? 0.35 + 0.25 * Math.sin(clock * 8) : 0;
+          drawSphere(c, x, y, 8 + o.pulse * 6, o.color, { glow: 14 + o.pulse * 24 + focus * 18, shadow: false });
+          if (focus > 0 || o.hit > 0.02) {
+            c.save();
+            c.strokeStyle = rgba(o.color, Math.max(focus * 0.4, o.hit * 0.45));
+            c.lineWidth = 2;
+            c.beginPath(); c.arc(x, y, 14 + (1 - o.hit) * 20, 0, Math.PI * 2); c.stroke();
+            c.restore();
+          }
+        }
+
+        if (ring > 0.02) {
+          c.save();
+          c.strokeStyle = rgba(colorOf(palette, 3), ring * 0.5);
+          c.lineWidth = 3;
+          c.beginPath(); c.arc(cx, cy, R * (0.3 + (1 - ring) * 1.3), 0, Math.PI * 2); c.stroke();
+          c.restore();
+        }
+
+        const px = cx + Math.cos(angle) * R;
+        const py = cy + Math.sin(angle) * R;
+        c.strokeStyle = rgba('#ffffff', 0.75);
+        c.lineWidth = 3;
+        c.beginPath(); c.moveTo(cx, cy); c.lineTo(px, py); c.stroke();
+        drawSphere(c, px, py, 5.5, '#ffffff', { glow: 18, shadow: false });
+
+        c.save();
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        const pop = revealed ? 1 + Math.sin(clamp((clock - revealAt) / 0.5, 0, 1) * Math.PI) * 0.25 : 1;
+        c.font = '900 ' + Math.round(Math.min(w, h) * 0.075 * pop) + 'px system-ui, sans-serif';
+        c.shadowColor = rgba(tone, 0.7);
+        c.shadowBlur = revealed ? 28 : 0;
+        c.fillStyle = rgba('#ffffff', 0.88);
+        c.fillText(revealed ? '♪' : '?', cx, cy + R * 0.02);
+        c.restore();
+
+        if (banner && banner.until > clock) {
+          const a = clamp((banner.until - clock) / 0.45, 0, 1) * 0.85;
+          c.save();
+          c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.font = '900 ' + Math.round(Math.min(w, h) * 0.045) + 'px system-ui, sans-serif';
+          c.fillStyle = rgba('#ffffff', a);
+          c.fillText(banner.text, w / 2, h * 0.16);
+          c.restore();
+        }
+      },
+    };
+  });

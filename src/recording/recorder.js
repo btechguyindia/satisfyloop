@@ -1,6 +1,8 @@
 // Canvas + WebAudio recording via MediaRecorder.
 // Memory-safe: collects chunks via timeslice.
 
+import { fixWebmDuration } from './webmDuration.js';
+
 export function pickMimeType() {
   const candidates = [
     'video/webm;codecs=vp9,opus',
@@ -36,8 +38,11 @@ export class Recorder {
     if (!this.canvas) throw new Error('No canvas to record');
     if (typeof MediaRecorder === 'undefined') throw new Error('MediaRecorder not supported in this browser');
 
-    const videoStream = this.canvas.captureStream(this.fps);
+    // Manual frame capture (0 fps) with explicit requestFrame() from the fixed
+    // loop keeps exports smooth even when Chromium throttles requestAnimationFrame.
+    const videoStream = this.canvas.captureStream(0);
     const videoTracks = videoStream.getVideoTracks();
+    this.videoTrack = videoTracks[0] || null;
     const videoSettings = videoTracks[0]?.getSettings?.() || {};
     this.videoWidth = videoSettings.width || this.canvas.width;
     this.videoHeight = videoSettings.height || this.canvas.height;
@@ -76,16 +81,23 @@ export class Recorder {
       this.state = 'idle';
       this.onError?.(e.error || e);
     };
-    this.mediaRecorder.onstop = () => {
+    this.mediaRecorder.onstop = async () => {
       this.durationMs = performance.now() - this.startedAt;
       this.state = 'stopped';
-      const blob = new Blob(this.chunks, { type: this.mimeType || 'video/webm' });
+      const rawBlob = new Blob(this.chunks, { type: this.mimeType || 'video/webm' });
       // Release chunk references for memory
       const chunks = this.chunks;
       this.chunks = [];
+      let blob = rawBlob;
+      try {
+        if (blob.type.includes('webm')) blob = await fixWebmDuration(blob, this.durationMs);
+      } catch (e) {
+        console.warn('Could not patch WebM duration; uploading original blob.', e);
+      }
       this.onStop?.({
         blob,
-        mimeType: this.mimeType || blob.type || 'video/webm',
+        rawBlob,
+        mimeType: blob.type || this.mimeType || 'video/webm',
         durationMs: this.durationMs,
         videoWidth: this.videoWidth,
         videoHeight: this.videoHeight,
@@ -101,6 +113,11 @@ export class Recorder {
       try { this.mediaRecorder.requestData(); } catch {}
       this.mediaRecorder.stop();
     }
+  }
+
+  requestFrame() {
+    if (this.state !== 'recording') return;
+    try { this.videoTrack?.requestFrame?.(); } catch {}
   }
 
   isRecording() { return this.state === 'recording'; }

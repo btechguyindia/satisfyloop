@@ -837,6 +837,8 @@ select:focus, input:focus, textarea:focus {
 .scene-card--morphingShapes { --art-a: #f4a8ff; --art-b: #8b5ed1; }
 .scene-card--marbleRun { --art-a: #a4ffb1; --art-b: #408b78; }
 .scene-card--waterCascade { --art-a: #8ff5ef; --art-b: #278da0; }
+.scene-card--softBallBattle { --art-a: #ff8a95; --art-b: #6bd8f0; }
+.scene-card--ballBrawl { --art-a: #ffd23f; --art-b: #ff5d8f; }
 .scene-card--viralSoftBody { --art-a: #ffa5be; --art-b: #b85880; }
 .scene-card--viralMultiply { --art-a: #d4ff7c; --art-b: #56a676; }
 .scene-card--viralMetronome { --art-a: #c7d4ff; --art-b: #6074b8; }
@@ -850,7 +852,9 @@ select:focus, input:focus, textarea:focus {
 .scene-card--neonTunnel { --art-a: #e5a1ff; --art-b: #6752a8; }
 .scene-card--bouncingBalls .scene-card-art::after,
 .scene-card--viralMultiply .scene-card-art::after,
-.scene-card--orbitSpheres .scene-card-art::after {
+.scene-card--orbitSpheres .scene-card-art::after,
+.scene-card--softBallBattle .scene-card-art::after,
+.scene-card--ballBrawl .scene-card-art::after {
   width: 6px;
   height: 6px;
   border: 0;
@@ -1019,4 +1023,82 @@ select:focus, input:focus, textarea:focus {
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
+}
+
+/* App view tabs: Studio <-> standalone SatisfyLoop page */
+.preview-pane { position: relative; }
+.view-toggle {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(215, 255, 88, .28);
+  border-radius: 12px;
+  background: rgba(12, 16, 17, .9);
+}
+.view-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: .8rem;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  transition: .18s ease;
+}
+.view-toggle button:hover { color: #fff; }
+.view-toggle button.active {
+  color: #11150d;
+  background: linear-gradient(135deg, #d7ff58, #68e0ba);
+  box-shadow: 0 0 18px rgba(215, 255, 88, .16);
+}
+.view-toggle button span {
+  font-size: .55rem;
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: rgba(17, 21, 13, .18);
+  vertical-align: middle;
+}
+.page-tab {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #090b0d;
+}
+.page-tab-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px; }
+.page-tab-bar strong { font-size: 1rem; letter-spacing: -.03em; }
+.page-tab-actions { margin-left: auto; display: flex; gap: 8px; }
+.page-tab-frame { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 12px; background: #fff; }
+@media (max-width: 720px) {
+  .page-tab { padding: 10px; }
+  .page-tab-actions { width: 100%; margin-left: 0; }
+  .page-tab-actions .btn, .page-tab-actions a { flex: 1; text-align: center; }
+}
+
+/* Quick upload controls in settings, visible from both app views */
+.quick-upload {
+  margin-bottom: 9px;
+  padding: 12px;
+  border: 1px solid rgba(215, 255, 88, .26);
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(215, 255, 88, .075), rgba(104, 224, 186, .025));
+}
+.quick-upload-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.quick-upload-title h3 { margin: 0; font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.quick-upload-title span { font-size: .62rem; color: #8d9991; text-align: right; }
+.quick-upload-id {
+  width: 100%;
+  margin-bottom: 8px;
+  background: #0c1112;
+  border-color: rgba(215, 232, 220, .15);
+  border-radius: 9px;
+  font-size: .78rem;
 }

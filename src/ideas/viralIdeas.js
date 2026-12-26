@@ -1,9 +1,13 @@
 import { VIRAL_IDEA_ROWS } from './viralIdeasData.js';
+import { HYPERDYNAMIC_IDEA_ROWS } from './hyperdynamicIdeasData.js';
+import { BALL_BATTLE_IDEA_ROWS } from './ballBattleIdeasData.js';
 import { createRng } from '../utils/rng.js';
 import { IDEA_SCENE_MAP } from '../scenes/ViralScenes.js';
 
 // Categories are ordered: the first matching rule wins.
 const CATEGORY_DEFS = [
+  { id: 'ball-battle', label: 'Soft Ball Battle', tags: ['soft ball battle', 'ball fight', 'team battle', '1v1', 'duo', 'tag team', 'emoji fight'], rules: [/\bball\b.*\b(?:fight|battle|brawl|smackdown|teams?|tag|duo|1\s*on\s*1|1v1)\b/i, /\b(?:fight|battle|brawl|smackdown|tag\s*team|1v1|1\s*on\s*1|duo)\b.*\bball/i, /first to \d+ points wins/i] },
+  { id: 'hyperdynamic', label: 'Hyperdynamic Loops', tags: ['hyperdynamic', 'hyperdynamic loop', 'whip pan', 'zoom punch', 'fast loop', 'seamless loop'], rules: [/\bhyper(?:dynamic|-dynamic)?\b/i, /whip\s*-?\s*pan/i, /zoom\s*punch/i, /\bfast(?:er)?\s*loop\b/i, /\bspeed\s*loop\b/i, /\brapid\s*loop\b/i, /\brapid\s*fire\b/i, /\bchaos\s*loop\b/i, /\bfrantic\b/i, /\bevery loop hits harder\b/i] },
   { id: 'soft-body', label: '0% vs 100% / Soft Body', tags: ['0% vs 100%', 'soft body', 'softbody simulation', 'satisfying simulation'], rules: [/0\s*%|0,1 kg/i, /soft\s*-?\s*body|softness/i, /soft (sphere|capsule|cylinder|bar|torus|petal|spike|donut|two)/i] },
   { id: 'guessing', label: 'Guess the Song', tags: ['guess the song', 'guessthesong', 'recognize the song', 'name that tune', 'marble music'], rules: [/guess|recogni[sz]e|heard this song|name it|name that|do you know this song|which song/i] },
   { id: 'metronome', label: 'Metronome & Sync', tags: ['metronomes', 'sync', 'coupled oscillators', 'physics simulation', 'satisfying'], rules: [/metronome|sync|each one plays a note/i] },
@@ -41,7 +45,7 @@ function ageInDays(age) {
   return n * ({ day: 1, week: 7, month: 30, year: 365 }[m[2].toLowerCase()] || 1);
 }
 
-export const VIRAL_IDEAS = VIRAL_IDEA_ROWS.map((row, i) => {
+export const VIRAL_IDEAS = [...VIRAL_IDEA_ROWS, ...HYPERDYNAMIC_IDEA_ROWS, ...BALL_BATTLE_IDEA_ROWS].map((row, i) => {
   const cat = categorize(row.title);
   const views = parseCount(row.views);
   const subs = parseCount(row.subs);
@@ -102,6 +106,18 @@ export function sceneForIdea(idea, seed = '') {
 }
 
 const TITLE_TEMPLATES = {
+  'ball-battle': [
+    'Soft Ball Battle: 1v1 → Duo → Tag Team 😄🥊 #Shorts',
+    'Smiling Ball Teams Fight for 5 Points 🏆 | Oddly Satisfying',
+    'Emoji Brawl: Soft Balls vs Soft Balls 💥😆 #Shorts',
+    'Tag Team Ball Fight & Trophy Win Animation 🏅✨',
+  ],
+  hyperdynamic: [
+    'HYPERDYNAMIC LOOP — Whip Pan, Freeze, Payoff 🔥 #Shorts',
+    'A {scene} Loop That Never Sits Still ⚡ #Satisfying',
+    'Fast Loop. Hard Hits. Clean Repeat. 🌀 #Shorts',
+    'Zoom Punch Chain Reaction — Watch It Reset 🎯',
+  ],
   'soft-body': [
     '0% vs 100% Soft Body Sphere Drop 😳 #Satisfying #Shorts',
     '0% → 100% Softness: Which Shape Survives? 👀',
@@ -191,6 +207,8 @@ export function ideaTitle(idea, settings = {}, num = 1, rng) {
 }
 
 const HOOK_TEMPLATES = {
+  'ball-battle': ['POINT RACE! 😄🥊', 'WHO GETS THE TROPHY? 🏆', 'TAG TEAM SWAP 🔄', 'FIRST TO 5 WINS 💯'],
+  hyperdynamic: ['HYPER LOOP ⚡', 'DON’T BLINK 👀', 'WHIP. FREEZE. HIT.', 'WATCH IT RESET 🔁'],
   'soft-body': ['WAIT FOR 100%…', '0% VS 100% 👀', 'WHICH ONE SURVIVES?'],
   guessing: ['GUESS THE SONG 🎵', 'NAME THAT MELODY', 'YOU’LL KNOW IT IN 3 SECONDS'],
   metronome: ['WATCH THEM SYNC ⏱️', 'ONE BEAT. THEN CHAOS.', 'CAN THEY LOCK IN?'],

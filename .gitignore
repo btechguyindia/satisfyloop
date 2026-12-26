@@ -5,3 +5,4 @@ dist/
 .DS_Store
 output/
 .test-assets/
+.server-upload/

@@ -32,6 +32,14 @@ function localSavePlugin() {
 export default defineConfig({
   plugins: [react(), localSavePlugin()],
   base: './',
-  build: { target: 'esnext' },
+  build: {
+    target: 'esnext',
+    rollupOptions: {
+      input: {
+        app: path.resolve(process.cwd(), 'index.html'),
+        newPage: path.resolve(process.cwd(), 'satisfyloop', 'index.html'),
+      },
+    },
+  },
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'] }
 });
