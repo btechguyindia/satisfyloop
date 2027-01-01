@@ -54,7 +54,7 @@ function fileBaseName(settings) {
 
 const HOURLY_FLAG_KEY = 'sl_auto_hourly';
 const HOURLY_RUNS_KEY = 'sl_hourly_runs';
-const HOURLY_LIMIT = 24;
+const HOURLY_LIMIT = 100;
 const HOURLY_STOPPED_KEY = 'sl_auto_hourly_stopped';
 const AUTO_INTERVAL_MS = 30 * 60 * 1000;
 const AUTO_COOLDOWN_MS = AUTO_INTERVAL_MS - 5 * 60 * 1000;
@@ -144,7 +144,7 @@ function shortsDuration(value) {
 // other Shorts keep the 20-30s clamp.
 function effectiveDuration(settings) {
   const n = Number(settings?.duration) || 30;
-  return settings?.scene === 'ballBrawl' ? Math.min(60, Math.max(20, n)) : shortsDuration(n);
+  return settings?.scene === 'ballBrawl' ? 60 : shortsDuration(n);
 }
 
 function getActiveFrequency(settings, startedAtMs = 0) {
@@ -345,6 +345,7 @@ export default function App() {
   const hourlyJobRef = useRef({ pendingUpload: false });
   const batchRef = useRef({ active: false, items: [], index: 0 });
   const saveDirHandleRef = useRef(null);
+  const uploadAbortRef = useRef(null);
 
   const [settings, setSettings] = useState(() => defaultSettings(randomSeedString()));
   const [playing, setPlaying] = useState(true);
@@ -374,7 +375,7 @@ export default function App() {
   const [ytAuthStatus, setYtAuthStatus] = useState('');
   const [retitleBusy, setRetitleBusy] = useState(false);
   const [retitleStatus, setRetitleStatus] = useState('');
-  const [batchCount, setBatchCount] = useState(24);
+  const [batchCount, setBatchCount] = useState(50);
   const [hourlyRuns, setHourlyRuns] = useState(() => readHourlyRuns().count);
   const [batchItems, setBatchItems] = useState([]);
   const [thumbQueueCount, setThumbQueueCount] = useState(() => Object.keys(readThumbQueue()).length);
@@ -922,7 +923,7 @@ export default function App() {
     const hookText = hookForSettingsRef.current(settingsRef.current);
     hookOverlayRef.current = { text: settingsRef.current.scene === 'ballBrawl' ? '' : hookText, startedAt: performance.now(), durationMs: HOOK_OVERLAY_MS };
     audioRef.current?.startBackingTrack?.({ loop: true });
-    const rec = new Recorder({ canvas, audioStream, fps: 60 });
+    const rec = new Recorder({ canvas, audioStream, fps: 30 });
     recorderRef.current = rec;
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
     lastThumbSampleRef.current = 0;
@@ -1086,7 +1087,8 @@ export default function App() {
         batchRef.current.items = items;
         setBatchItems([...items]);
         persistBatchState({ active: true, index: idx, items });
-        saveBlob(blob, fileName, saveDirHandleRef.current);
+        // Await local save so large 60s blobs don't pile up across batch items.
+        try { await saveBlob(blob, fileName, saveDirHandleRef.current); } catch (e) { console.warn('Local batch save failed:', e); }
 
         const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
         let limitExceeded = false;
@@ -1103,6 +1105,8 @@ export default function App() {
             for (let attempt = 1; attempt <= 2 && !video; attempt++) {
               try {
                 if (attempt > 1) setYtStatus(`Retrying upload for batch item ${idx + 1}/${items.length} (${attempt}/2)...`);
+                uploadAbortRef.current?.abort?.();
+                uploadAbortRef.current = new AbortController();
                 video = await uploadVideo({
                   clientId,
                   file,
@@ -1115,9 +1119,11 @@ export default function App() {
                   categoryId: ytCategory,
                   thumbnail,
                   onProgress: (p) => setYtProgress(p),
+                  signal: uploadAbortRef.current.signal,
                 });
               } catch (err) {
                 lastUploadError = err;
+                if (err?.name === 'AbortError' || err?.cancelled) throw err;
                 if (isUploadLimitExceeded(err)) throw err;
                 if (attempt === 2) throw err;
               }
@@ -1132,7 +1138,28 @@ export default function App() {
             if (itemKey) saveBatchUpload(itemKey, { status: 'uploaded', videoId: uploadedVideoId, file: fileName });
             setYtStatus(`Uploaded batch item ${idx + 1}/${items.length}${uploadedVideoId ? ` (${uploadedVideoId})` : ''}${video?.thumbnailError ? ' · thumbnail queued for retry' : ''}.`);
             setYtProgress(1);
+            // Release the 60s blob/object URL before recording the next episode.
+            setLastRecording(prev => {
+              if (prev?.url) URL.revokeObjectURL(prev.url);
+              return null;
+            });
           } catch (e) {
+            if (e?.name === 'AbortError' || e?.cancelled) {
+              if (currentItem) currentItem.status = 'pending-upload';
+              if (itemKey) saveBatchUpload(itemKey, { status: 'pending-upload', file: fileName, error: 'cancelled' });
+              for (let j = idx + 1; j < items.length; j++) {
+                if (items[j].status === 'queued' || items[j].status === 'active') items[j].status = 'pending';
+              }
+              batchRef.current.active = false;
+              loopRef.current?.setFastTick?.(false);
+              releaseBatchLease();
+              batchRef.current.items = items;
+              setBatchItems([...items]);
+              persistBatchState({ active: false, index: idx, items, stoppedReason: 'user' });
+              setYtStatus('');
+              setStatus('Upload cancelled. Pending videos saved for resume.');
+              return;
+            }
             if (isUploadLimitExceeded(e)) {
               limitExceeded = true;
               if (currentItem) currentItem.status = 'pending-upload';
@@ -1278,8 +1305,8 @@ export default function App() {
   const startBatch = async (countArg, options = {}) => {
     const smooth = !!options.smooth;
     const n = Number(countArg ?? batchCount);
-    if (!Number.isInteger(n) || n < 1 || n > 100) {
-      setError('Enter a whole number between 1 and 100 for Batch count.');
+    if (!Number.isInteger(n) || n < 1 || n > 400) {
+      setError('Enter a whole number between 1 and 400 for Batch count.');
       return;
     }
     if (!acquireBatchLease()) {
@@ -1402,8 +1429,8 @@ export default function App() {
     if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
     if (autoHourlyRef.current) stopAutoHourly();
     const n = Number(batchCount);
-    if (!Number.isInteger(n) || n < 1 || n > 100) {
-      setError('Enter a whole number between 1 and 100 for Batch count.');
+    if (!Number.isInteger(n) || n < 1 || n > 400) {
+      setError('Enter a whole number between 1 and 400 for Batch count.');
       return;
     }
     if (!acquireBatchLease()) {
@@ -1426,7 +1453,7 @@ export default function App() {
     if (startIdx >= items.length) {
       setBatchItems(items);
       persistBatchState({ active: false, index: items.length - 1, items, stoppedReason: 'complete' });
-      setStatus('Ball Brawl batch complete: all 50 episodes already uploaded.');
+      setStatus(`Ball Brawl batch complete: all ${items.length} episodes already uploaded.`);
       return;
     }
     items[startIdx].status = 'active';
@@ -1453,12 +1480,15 @@ export default function App() {
     batchRef.current.active = false;
     loopRef.current?.setFastTick?.(false);
     releaseBatchLease();
+    try { uploadAbortRef.current?.abort?.(); } catch {}
+    uploadAbortRef.current = null;
     setBatchItems(items => {
-      const next = items.map(it => (it.status === 'active' || it.status === 'queued') ? { ...it, status: 'pending' } : it);
+      const next = items.map(it => (it.status === 'active' || it.status === 'queued' || it.status === 'recorded') ? { ...it, status: 'pending' } : it);
       persistBatchState({ active: false, index: batchRef.current.index || 0, items: next, stoppedReason: 'user' });
       return next;
     });
     if (recorderRef.current?.isRecording()) stopRecording();
+    setYtStatus('');
     setStatus('Batch stopped. Pending videos saved for resume.');
   };
 
@@ -1701,6 +1731,8 @@ export default function App() {
         thumbDataUrl = await makeYouTubeThumbnailDataUrl(lastRecording.thumbnail, lastRecording.hook || ytMeta.hook || '');
       }
       const thumbnail = customThumb?.blob || (thumbDataUrl ? await dataUrlToBlob(thumbDataUrl) : null);
+      uploadAbortRef.current?.abort?.();
+      uploadAbortRef.current = new AbortController();
       const video = await uploadVideo({
         clientId: ytClientId,
         file,
@@ -1713,13 +1745,18 @@ export default function App() {
         categoryId: ytCategory,
         thumbnail,
         onProgress: (p) => setYtProgress(p),
+        signal: uploadAbortRef.current.signal,
       });
       if (video?.id && thumbDataUrl) queueThumbnail(video.id, thumbDataUrl);
       setYtStatus(`Upload complete! Check YouTube Studio.${video?.thumbnailError ? ' Thumbnail queued for retry.' : ''}`);
       setYtProgress(1);
     } catch (e) {
-      setYtStatus('');
-      setError(`YouTube upload failed: ${e.message || e}`);
+      if (e?.name === 'AbortError' || e?.cancelled) {
+        setYtStatus('Upload cancelled.');
+      } else {
+        setYtStatus('');
+        setError(`YouTube upload failed: ${e.message || e}`);
+      }
     }
   };
 
@@ -1821,7 +1858,7 @@ export default function App() {
               <span>Procedural motion studio</span>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="header-actions">
             <div className="view-toggle" role="group" aria-label="App view">
               <button type="button" className={activeView === 'studio' ? 'active' : ''} onClick={() => changeView('studio')} aria-pressed={activeView === 'studio'} title="Motion studio">Studio</button>
               <button type="button" className={activeView === 'page' ? 'active' : ''} onClick={() => changeView('page')} aria-pressed={activeView === 'page'} title="SatisfyLoop Orb Clash page">Orb Clash <span>NEW</span></button>
@@ -1834,7 +1871,7 @@ export default function App() {
               <button type="button" className={layoutMode === 1 ? 'active' : ''} onClick={() => changeLayout(1)} aria-pressed={layoutMode === 1} title="Layout 1: full preview with controls sidebar">1 <span>Classic</span></button>
               <button type="button" className={layoutMode === 2 ? 'active' : ''} onClick={() => changeLayout(2)} aria-pressed={layoutMode === 2} title="Layout 2: half preview, half configuration">2 <span>Split</span></button>
             </div>
-            <div className="status-pill">{res.width}×{res.height} · {settings.duration}s · {SCENE_MAP_NAME(settings.scene)}</div>
+            <div className="status-pill">{res.width}×{res.height} · {effectiveDuration(settings)}s · {SCENE_MAP_NAME(settings.scene)}</div>
 
           </div>
         </div>
@@ -1846,7 +1883,7 @@ export default function App() {
           </div>
           <div className="stage-detail">
             <span>{dimensionMode === '3d' ? 'CINEMATIC 3D' : 'GENERATIVE 2D'}</span>
-            <span>{settings.duration}s LOOP</span>
+            <span>{effectiveDuration(settings)}s LOOP</span>
           </div>
         </div>
 
@@ -1881,15 +1918,15 @@ export default function App() {
         {lastRecording && (
           <div className="panel">
             <h3>Last Recording</h3>
-            <div className="meta" style={{marginBottom:10}}>
+            <div className="meta meta-tight">
               {lastRecording.name} · {(lastRecording.blob.size / 1024 / 1024).toFixed(2)} MB · {(lastRecording.durationMs/1000).toFixed(1)}s
               {lastRecording.hook ? ` · Hook: ${lastRecording.hook}` : ''}
             </div>
-            <div className="row" style={{marginBottom:10}}>
+            <div className="row row-tight">
               <button className="btn primary" onClick={handleUpload} disabled={ffmpegBusy || recording}>Upload to YouTube</button>
               <button className="btn" onClick={downloadRecording}>Download</button>
             </div>
-            <div className="row" style={{marginBottom:10}}>
+            <div className="row row-tight">
               <button className="btn" onClick={retakeRecording} disabled={recording || ffmpegBusy}>Retake</button>
               <button className="btn danger" onClick={deleteRecording} disabled={recording || ffmpegBusy}>Delete</button>
             </div>
@@ -1897,9 +1934,9 @@ export default function App() {
               <button className="btn" onClick={downloadThumb}>Thumbnail</button>
               <button className="btn" onClick={convertMp4} disabled={ffmpegBusy}>{ffmpegBusy ? `Converting ${Math.round(ffmpegProgress*100)}%` : 'Convert MP4'}</button>
             </div>
-            {ytProgress !== null && <div className="progress" style={{marginTop:10}}><div style={{width:`${Math.round(ytProgress*100)}%`}} /></div>}
-            {ytStatus && <div className="notice success" style={{marginTop:10}}>{ytStatus}</div>}
-            {(lastRecording.thumbnailYt || lastRecording.thumbnail) && <img src={lastRecording.thumbnailYt || lastRecording.thumbnail} alt="Recording thumbnail" style={{width:'100%',marginTop:10,borderRadius:8,border:'1px solid var(--line)'}} />}
+            {ytProgress !== null && <div className="progress progress-mt"><div style={{width:`${Math.round(ytProgress*100)}%`}} /></div>}
+            {ytStatus && <div className="notice success notice-mt">{ytStatus}</div>}
+            {(lastRecording.thumbnailYt || lastRecording.thumbnail) && <img src={lastRecording.thumbnailYt || lastRecording.thumbnail} alt="Recording thumbnail" className="thumb-img" />}
           </div>
         )}
 
@@ -1926,7 +1963,7 @@ export default function App() {
           </div>
           <span className="sidebar-count">400</span>
         </div>
-        <button type="button" className="btn" style={{ width: '100%', marginBottom: 9 }} onClick={() => changeView(activeView === 'page' ? 'studio' : 'page')}>
+        <button type="button" className="btn btn-full" onClick={() => changeView(activeView === 'page' ? 'studio' : 'page')}>
           {activeView === 'page' ? 'Back to Studio' : 'Open Orb Clash Page'}
         </button>
         <div className="quick-upload">
@@ -1939,23 +1976,24 @@ export default function App() {
             placeholder="Google OAuth Client ID"
             aria-label="YouTube OAuth Client ID (quick upload)"
           />
-          <div className="row" style={{ marginBottom: 6 }}>
+          <div className="row row-sm">
             <button className="btn primary" onClick={handleUpload} disabled={!lastRecording || recording || !!ffmpegBusy}>Upload to YouTube</button>
             <button className="btn" onClick={authorizeYouTube} disabled={!ytClientId || ytAuthBusy}>{ytAuthBusy ? 'Connecting…' : 'Connect YouTube'}</button>
+            {(ytProgress !== null || batchRef.current.active || batchItems.some(i => ['active','queued','recorded'].includes(i.status))) && <button className="btn danger" onClick={stopBatch}>Cancel Batch / Upload</button>}
           </div>
           <div className="meta">
             {lastRecording ? `Ready: ${lastRecording.name}` : 'Record a video first. Add your OAuth Client ID below if not connected.'}
           </div>
-          <div className="row" style={{ marginTop: 8, alignItems: 'center' }}>
-            <label className="meta" style={{ whiteSpace: 'nowrap' }}>Videos</label>
-            <input type="number" min="1" max="100" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+          <div className="row row-center">
+            <label className="meta label-nowrap">Videos</label>
+            <input type="number" min="1" max="400" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
           </div>
-          <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
-          <button className="btn primary" style={{ width: '100%', marginTop: 8 }} onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
-          <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
-          {ytProgress !== null && <div className="progress" style={{ marginTop: 8 }}><div style={{ width: `${Math.round(ytProgress * 100)}%` }} /></div>}
-          {ytStatus && <div className="notice success" style={{ marginTop: 8 }}>{ytStatus}</div>}
-          {ytAuthStatus && <div className="notice success" style={{ marginTop: 8 }}>{ytAuthStatus}</div>}
+          <button className="btn btn-full btn-sm" onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
+          <button className="btn btn-full btn-primary-sm" onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn btn-full btn-sm" onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
+          {ytProgress !== null && <div className="progress progress-sm"><div style={{ width: `${Math.round(ytProgress * 100)}%` }} /></div>}
+          {ytStatus && <div className="notice success notice-sm">{ytStatus}</div>}
+          {ytAuthStatus && <div className="notice success notice-sm">{ytAuthStatus}</div>}
         </div>
         <details className="panel" open>
           <summary><span className="panel-title">Animation Library <span className="badge">{ANIMATION_PRESETS.length}</span></span></summary>
@@ -1971,7 +2009,7 @@ export default function App() {
               {animationSubjects.map(subject => <option key={subject} value={subject}>{subject}</option>)}
             </select>
           </div>
-          <div className="scene-grid" style={{ maxHeight: 300, overflowY: 'auto', paddingRight: 2 }}>
+          <div className="scene-grid scene-grid-compact">
             {visibleAnimations.map(preset => (
               <button
                 key={preset.id}
@@ -2002,8 +2040,8 @@ export default function App() {
             ))}
           </div>
           {settings.scene === 'softBallBattle' && (
-            <div className="row" style={{ marginTop: 10, alignItems: 'center' }}>
-              <label htmlFor="battle-mode" style={{ marginRight: 8 }}>Battle Mode</label>
+            <div className="row row-mt-10">
+              <label className="label-mr-8" htmlFor="battle-mode">Battle Mode</label>
               <select id="battle-mode" value={settings.battleMode || 'auto'} onChange={e => updateSetting('battleMode', e.target.value)}>
                 <option value="auto">Auto (rotate 1v1 / Duo / Tag)</option>
                 <option value="1v1">1 on 1</option>
@@ -2027,7 +2065,7 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="meta" style={{ marginTop: 8 }}>Built to match viral formats: soft body, multiplying balls, synced metronomes, marble music, races, guess-the-song, endless drops, and xylophone notes.</div>
+          <div className="meta meta-mt-8">Built to match viral formats: soft body, multiplying balls, synced metronomes, marble music, races, guess-the-song, endless drops, and xylophone notes.</div>
           </div>
         </details>
 
@@ -2059,7 +2097,7 @@ export default function App() {
               {trendFamilies.map(f => <option key={f} value={f}>{f}</option>)}
             </select>
           </div>
-          <div className="scene-grid" style={{ maxHeight: 260, overflowY: 'auto', paddingRight: 2 }}>
+          <div className="scene-grid scene-grid-short">
             {filteredTrends.map(s => (
               <button key={s.id} className={`scene-card ${settings.scene === s.id ? 'active' : ''}`} onClick={() => { if (dimensionMode !== '2d') changeDimension('2d'); updateSetting('scene', s.id); }} aria-pressed={settings.scene === s.id}>
                 {s.name}
@@ -2067,7 +2105,7 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="meta" style={{ marginTop: 8 }}>1000 unique trend variants generated from modern motion archetypes. Use search/family to explore.</div>
+          <div className="meta meta-mt-8">1000 unique trend variants generated from modern motion archetypes. Use search/family to explore.</div>
           </div>
         </details>
 
@@ -2115,7 +2153,7 @@ export default function App() {
               ? `Using: ${activeIdea.title.replace(/#\S+/g, '').trim()} · ${activeIdea.views} views · ${activeIdea.multiplier}`
               : 'Auto mode: each new video picks a hot idea from the selected category.'}
           </div>
-          <div className="scene-grid" style={{ maxHeight: 260, overflowY: 'auto', paddingRight: 2 }}>
+          <div className="scene-grid scene-grid-short">
             {filteredViralIdeas.map(idea => (
               <button key={idea.id} className={`scene-card ${viralIdeaId === idea.id ? 'active' : ''}`} onClick={() => selectViralIdea(idea.id)} aria-pressed={viralIdeaId === idea.id}>
                 {idea.title.replace(/#\S+/g, '').trim()}
@@ -2123,7 +2161,7 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="meta" style={{ marginTop: 8 }}>Sorted by estimated heat (views × multiplier × channel size). Titles are rewritten into original hook-style titles, not copied.</div>
+          <div className="meta meta-mt-8">Sorted by estimated heat (views × multiplier × channel size). Titles are rewritten into original hook-style titles, not copied.</div>
           </div>
         </details>
 
@@ -2133,7 +2171,7 @@ export default function App() {
           <div className="palette-grid">
             {PALETTES.map((p, i) => (
               <button key={p.name} className={`palette-btn ${settings.palette === i ? 'active' : ''}`} onClick={() => updateSetting('palette', i)} title={p.name} aria-label={`Palette ${p.name}`}>
-                <div className="palette-swatch">{p.colors.map(c => <span key={c} style={{background:c}} />)}</div>
+                <div className="palette-swatch">{p.colors.map(c => <span key={c} className="palette-color" style={{background:c}} />)}</div>
                 <div className="palette-name">{p.name}</div>
               </button>
             ))}
@@ -2158,7 +2196,7 @@ export default function App() {
         <details className="panel">
           <summary><span className="panel-title">Audio</span></summary>
           <div className="panel-body">
-          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={() => applyAudioPreset('nostalgia')}>Nostalgia Vibe (copyright-safe)</button>
+          <button className="btn primary btn-full btn-mb-10" onClick={() => applyAudioPreset('nostalgia')}>Nostalgia Vibe (copyright-safe)</button>
           <div className="row">
             <div className="field">
               <label>Scale</label>
@@ -2213,7 +2251,7 @@ export default function App() {
           <Slider label="Meme Level" value={settings.memeLevel ?? 0.35} min={0} max={1} step={0.01} onChange={v => updateSetting('memeLevel', v)} />
           <button className="btn" onClick={async () => { await ensureAudio(); const name = settings.memeSound; if (name !== 'none') await audioRef.current?.loadMeme?.(name === 'meowMeow' ? 'meow' : name); audioRef.current?.playMemeSound(name, 0.9); setStatus(name === 'none' ? 'Select a meme sound first.' : `Played meme SFX: ${name}`); }} disabled={settings.memeSound === 'none'}>Test Meme Sound</button>
 
-          <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.08)', margin: '14px 0' }} />
+          <hr className="divider-thin" />
           <div className="field">
             <label>Frequency Overlay <strong>{FREQUENCIES.length} available</strong></label>
             <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyEnabled} onChange={e => updateSetting('frequencyEnabled', e.target.checked)} /> Enable frequency overlay</label>
@@ -2245,7 +2283,7 @@ export default function App() {
             <input type="number" min="3" max="120" value={settings.frequencyCycleSec ?? 15} onChange={e => updateSetting('frequencyCycleSec', Math.max(3, Math.min(120, Number(e.target.value) || 15)))} />
           </div>
           <label className="checkbox"><input type="checkbox" checked={!!settings.frequencyOverlay} onChange={e => updateSetting('frequencyOverlay', e.target.checked)} /> Show overlay on recorded video</label>
-          <div className="row" style={{ marginTop: 8, marginBottom: 8 }}>
+            <div className="row row-mt-8 row-mb-8">
             <button className="btn primary" onClick={() => playFrequencyFocus(settings.frequencyIndex)}>Apply & Play 1 Min</button>
             <button className="btn" onClick={stopFrequencyFocus} disabled={!freqFocus}>Stop Frequency</button>
           </div>
@@ -2283,11 +2321,12 @@ export default function App() {
           </div>
           <div className="field">
             <label>Duration</label>
-            <select value={String(settings.duration)} onChange={e => updateSetting('duration', Number(e.target.value))}>
+            <select value={String(settings.duration)} onChange={e => updateSetting('duration', Number(e.target.value))} disabled={settings.scene === 'ballBrawl'}>
               {DURATIONS.map(d => <option key={d.value} value={String(d.value)}>{d.label}</option>)}
               <option value="120">2 min</option>
               <option value="300">5 min</option>
             </select>
+            {settings.scene === 'ballBrawl' && <span className="field-note ballbrawl-note">Ball Brawl is locked to 60s (50s fight + 10s win animation).</span>}
           </div>
           <label className="checkbox"><input type="checkbox" checked={settings.seamlessLoop} onChange={e => updateSetting('seamlessLoop', e.target.checked)} /> Seamless loop (best for short durations)</label>
           <div className="meta">For viral Shorts use <strong>20–30s</strong> (default 30s, 60fps). Batch and hourly jobs automatically clamp duration to that range. Recording uses <code>canvas.captureStream(60)</code> + <code>MediaRecorder</code> with high-bitrate export (1080×1920 Shorts ~16 Mbps, 4K ~35 Mbps).</div>
@@ -2297,14 +2336,14 @@ export default function App() {
         <details className="panel">
           <summary><span className="panel-title">Batch Mode</span></summary>
           <div className="panel-body">
-          <div className="row" style={{marginBottom:10}}>
-            <input type="number" min="1" max="100" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
+          <div className="row row-tight">
+            <input type="number" min="1" max="400" step="1" required value={batchCount} onChange={e => setBatchCount(e.target.value)} aria-label="Batch count" />
             {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
-          <button className="btn primary" style={{ width: '100%', marginBottom: 10 }} onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
-          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
-          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
-          <button className="btn" style={{ width: '100%', marginBottom: 10 }} onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save {batchCount} Shorts</button>
+          <button className="btn btn-full btn-sm" onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn btn-full btn-sm" onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
+          <button className="btn btn-full btn-sm" onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
+          <button className="btn btn-full btn-sm" onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save {batchCount} Shorts</button>
           {(() => {
             const saved = batchItems.length
               ? { items: batchItems, stoppedReason: readBatchState()?.stoppedReason }
@@ -2313,21 +2352,21 @@ export default function App() {
             const uploaded = saved?.items?.filter(it => it.videoId || it.status === 'uploaded').length || 0;
             if (!saved?.items?.length || batchRef.current.active) return null;
             return (
-              <div className="notice" style={{ marginBottom: 10 }}>
-                <div style={{ marginBottom: 8 }}>Saved batch: {uploaded} uploaded, {pending} pending{saved.stoppedReason === 'uploadLimitExceeded' ? ' (stopped: YouTube daily upload limit reached)' : ''}.</div>
+              <div className="notice notice-mt">
+                <div className="meta-tight">Saved batch: {uploaded} uploaded, {pending} pending{saved.stoppedReason === 'uploadLimitExceeded' ? ' (stopped: YouTube daily upload limit reached)' : ''}.</div>
                 {pending > 0 && <button className="btn" onClick={resumeBatch} disabled={recording}>Resume Pending Batch</button>}
               </div>
             );
           })()}
-          <div className="meta" style={{ marginBottom: 10 }}>Records up to 50 unique animation presets as Shorts (20–30s each), with animation-matched hooks and metadata. If YouTube OAuth is configured it also uploads; on <code>uploadLimitExceeded</code> it saves pending items for resume.</div>
+          <div className="meta meta-tight">Records up to 50 unique animation presets as Shorts (20–30s each), with animation-matched hooks and metadata. If YouTube OAuth is configured it also uploads; on <code>uploadLimitExceeded</code> it saves pending items for resume.</div>
           <div className="batch-list">
             {batchItems.map((it, i) => (
               <div key={i} className={`batch-item ${it.status}`}>#{i+1} {it.presetName || it.seed} <span>{it.status}{it.videoId ? ` · ${it.videoId}` : ''}</span></div>
             ))}
           </div>
-          <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+          <div className="panel-section">
             <div className="field"><label>Auto Scheduled Upload</label></div>
-            <div className="meta" style={{ marginBottom: 8 }}>Runs every 30 minutes, prioritizing unused animation presets, up to {HOURLY_LIMIT} Shorts per day. State resumes after a browser restart and pauses after upload errors. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
+            <div className="meta meta-sm">Runs every 30 minutes, prioritizing unused animation presets, up to {HOURLY_LIMIT} Shorts per day. State resumes after a browser restart and pauses after upload errors. Today: <strong>{hourlyRuns}/{HOURLY_LIMIT}</strong>.</div>
             <div className="row">
               {!autoHourly
                 ? <button className="btn" onClick={() => startAutoHourly({ force: true })} disabled={recording || batchRef.current.active}>Start Auto Upload</button>
@@ -2344,12 +2383,12 @@ export default function App() {
             <label>OAuth Client ID</label>
             <input type="text" value={ytClientId} onChange={e => saveYtClientId(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" aria-label="YouTube OAuth Client ID" />
           </div>
-          <div className="row" style={{ marginBottom: 8 }}>
+          <div className="row row-mb-8">
             <button className="btn" onClick={authorizeYouTube} disabled={!ytClientId || ytAuthBusy}>
               {ytAuthBusy ? 'Authorizing…' : 'Authorize YouTube Uploads'}
             </button>
           </div>
-          {ytAuthStatus && <div className="notice success" style={{ marginBottom: 8 }}>{ytAuthStatus}</div>}
+          {ytAuthStatus && <div className="notice success meta-mb-8">{ytAuthStatus}</div>}
           <div className="row">
             <div className="field">
               <label>Video # (auto-increment)</label>
@@ -2372,13 +2411,13 @@ export default function App() {
             <div className="meta">{customThumb ? `Selected: ${customThumb.name}` : 'Auto uses the most interesting frame with the first-frame hook.'}</div>
           </div>
           {customThumb && (
-            <div className="row" style={{marginBottom:8,alignItems:'center'}}>
-              <img src={customThumb.dataUrl} alt="Custom thumbnail preview" style={{width:180,borderRadius:6,border:'1px solid var(--line)'}} />
+            <div className="row row-mb-8 row-center">
+              <img src={customThumb.dataUrl} alt="Custom thumbnail preview" className="thumb-preview" />
               <button className="btn" onClick={() => { setCustomThumb(null); setThumbStatus('Using auto thumbnail.'); }}>Use auto thumbnail</button>
             </div>
           )}
-          {thumbStatus && <div className="meta" style={{marginBottom:8}}>{thumbStatus}</div>}
-          {thumbQueueCount > 0 && <button className="btn" style={{marginBottom:8}} onClick={flushThumbnailQueue}>Retry {thumbQueueCount} Thumbnail{thumbQueueCount === 1 ? '' : 's'}</button>}
+          {thumbStatus && <div className="meta meta-mb-8">{thumbStatus}</div>}
+          {thumbQueueCount > 0 && <button className="btn btn-mb-8" onClick={flushThumbnailQueue}>Retry {thumbQueueCount} Thumbnail{thumbQueueCount === 1 ? '' : 's'}</button>}
           <div className="meta" style={{marginBottom:8}}>YouTube Audio Library tracks stay copyright-safe: download a free track, choose it in the Audio panel, and it is mixed into the video locally. The track name is added to the description.</div>
           <div className="row">
             <div className="field">
@@ -2412,7 +2451,7 @@ export default function App() {
             <button className="btn primary" onClick={handleUpload} disabled={!lastRecording}>Upload to YouTube</button>
             <button className="btn" onClick={copyMetadata}>Copy Metadata</button>
           </div>
-          <div className="meta" style={{marginTop:8}}>Shorts may need a thumbnail retry after YouTube finishes processing. 24 uploads/day needs about 38,400 API quota units; default projects allow only ~6 uploads/day. Unverified projects may upload as private until audited.</div>
+          <div className="meta" style={{marginTop:8}}>Shorts may need a thumbnail retry after YouTube finishes processing. 50 uploads/day needs about 80,000 API quota units; default projects allow only ~6 uploads/day. Unverified projects may upload as private until audited.</div>
           </div>
         </details>
       </aside>

@@ -17,14 +17,16 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
     const brawl = ballBrawlMeta(settings);
     const oneMin = settings.duration >= 55;
     const title = `Ball Brawl ${oneMin ? '(1 Min) ' : ''}#${num}: ${brawl.cfg.teams[0].name} vs ${brawl.cfg.teams[1].name} (${brawl.cfg.mode}) 🏆 #Shorts`;
+    const storyline = settings.storyline?.trim() || `${brawl.cfg.teams[0].name} vs ${brawl.cfg.teams[1].name} face off in a ${brawl.cfg.mode.toLowerCase()} showdown.`;
     const tags = [
       'ball brawl', 'soft ball battle', 'jelly balls', 'ball fighting animation',
       '1v1', 'duo', 'tag team', brawl.cfg.mode.toLowerCase(), brawl.cfg.arena,
       'emoji', 'points', 'winner ball', 'satisfying', 'shorts', 'youtube shorts',
+      'story', 'who will win',
     ];
     return {
       title: title.slice(0, 100),
-      description: `${brawl.description}\n\nEpisode ${num} · ${durationLabel} · 9:16 60fps\nCreated with SatisfyLoop — procedural animation, no AI-generated video.`,
+      description: `${storyline}\n\n${brawl.description}\n\nEpisode ${num} · ${durationLabel} · 9:16 60fps\nCreated with SatisfyLoop — procedural animation, no AI-generated video.`,
       tags,
       hook: settings.hookEnabled && settings.hookText?.trim() ? settings.hookText.trim().slice(0, 90) : brawl.hook.slice(0, 90),
     };

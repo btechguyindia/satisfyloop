@@ -44,8 +44,9 @@ export async function convertToMp4(webmBlob, onProgress) {
   const ffmpeg = await loadFfmpeg(onProgress);
   const inputName = 'input.webm';
   const outputName = 'output.mp4';
-  const data = new Uint8Array(await webmBlob.arrayBuffer());
+  let data = new Uint8Array(await webmBlob.arrayBuffer());
   await ffmpeg.writeFile(inputName, data);
+  data = null;
   // Fast transcode; if codec incompatible this may fail, caller handles it.
   await ffmpeg.exec(['-i', inputName, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', 'faststart', outputName]);
   const out = await ffmpeg.readFile(outputName);
@@ -62,7 +63,7 @@ export async function repairToMp4(webmBlob, durationMs, onProgress) {
   const inputName = 'sparse-input.webm';
   const outputName = 'repaired.mp4';
   const seconds = Math.max(1, Math.round((Number(durationMs) || 30_000) / 100) / 10);
-  const data = new Uint8Array(await webmBlob.arrayBuffer());
+  let data = new Uint8Array(await webmBlob.arrayBuffer());
   // Clear any leftover MEMFS files so a previous failed repair cannot exhaust
   // ffmpeg.wasm's in-memory filesystem (ErrnoError: FS error).
   try {
@@ -74,6 +75,7 @@ export async function repairToMp4(webmBlob, durationMs, onProgress) {
     }
   } catch {}
   await ffmpeg.writeFile(inputName, data);
+  data = null;
 
   const run = async (vf) => {
     try { await ffmpeg.deleteFile(outputName); } catch {}
@@ -94,11 +96,13 @@ export async function repairToMp4(webmBlob, durationMs, onProgress) {
 
   try {
     try {
-      return await run(`fps=30,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2`);
+      // Decode/resample at 540x960 then upscale to 1080x1920: keeps ffmpeg.wasm
+      // memory low enough for full 60s repairs without exhausting the tab.
+      return await run(`fps=24,scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2,scale=1080:1920`);
     } catch (firstError) {
-      // Lower-memory fallback if the full-resolution MEMFS transcode failed.
+      // Lower-memory fallback if the primary MEMFS transcode failed.
       onProgress?.(0.1);
-      return await run(`fps=15,scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2,scale=1080:1920`);
+      return await run(`fps=15,scale=360:640:force_original_aspect_ratio=decrease,pad=360:640:(ow-iw)/2:(oh-ih)/2,scale=1080:1920`);
     }
   } finally {
     try { await ffmpeg.deleteFile(inputName); } catch {}

@@ -1,12 +1,15 @@
 // Patch MediaRecorder WebM files with a real Duration element.
 // Chrome writes WebM with an unknown Segment size and usually omits Duration,
 // which makes some uploaders treat the file as invalid/shortened.
+// Only the header (first 128 KB) is read; the media body is attached by
+// zero-copy Blob.slice so 60s 1080x1920 recordings never need a full copy.
 
 const ID_SEGMENT = 0x18538067;
 const ID_INFO = 0x1549a966;
 const ID_TIMECODE_SCALE = 0x2ad7b1;
 const ID_DURATION = 0x4489;
 const DEFAULT_TIMECODE_SCALE = 1_000_000;
+const HEAD_BYTES = 128 * 1024;
 
 function readVint(bytes, pos, keepMarker) {
   if (pos < 0 || pos >= bytes.length) throw new Error('EBML read out of range');
@@ -37,7 +40,7 @@ function readFloat(bytes, pos, size) {
 function writeFloat(bytes, pos, size, value) {
   const view = new DataView(bytes.buffer, bytes.byteOffset + pos, size);
   if (size === 4) view.setFloat32(0, value, false);
-  else if (size === 8) view.setFloat64(0, value, false);
+  else view.setFloat64(0, value, false);
 }
 
 function encodeVint(value, minLen = 1) {
@@ -91,48 +94,47 @@ function encodeDurationElement(durationUnits, size = 8) {
   return payload;
 }
 
-function patchDuration(bytes, durationMs) {
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return bytes;
-  const segment = parseChildren(bytes, 0, bytes.length).find(el => el.id === ID_SEGMENT);
-  if (!segment) return bytes;
-  const info = parseChildren(bytes, segment.dataPos, segment.dataEnd).find(el => el.id === ID_INFO);
-  if (!info) return bytes;
+function patchDurationHead(head, tail, durationMs) {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return null;
+  const segment = parseChildren(head, 0, head.length).find(el => el.id === ID_SEGMENT);
+  if (!segment) return null;
+  const info = parseChildren(head, segment.dataPos, segment.dataEnd).find(el => el.id === ID_INFO);
+  if (!info || info.unknown || info.dataEnd > head.length) return null;
 
-  const infoChildren = parseChildren(bytes, info.dataPos, info.dataEnd);
+  const infoChildren = parseChildren(head, info.dataPos, info.dataEnd);
   const timecodeEl = infoChildren.find(el => el.id === ID_TIMECODE_SCALE);
-  const timecodeScale = timecodeEl ? readUint(bytes, timecodeEl.dataPos, timecodeEl.size) : DEFAULT_TIMECODE_SCALE;
+  const timecodeScale = timecodeEl ? readUint(head, timecodeEl.dataPos, timecodeEl.size) : DEFAULT_TIMECODE_SCALE;
   const durationUnits = (durationMs * 1_000_000) / (timecodeScale || DEFAULT_TIMECODE_SCALE);
   const durationEl = infoChildren.find(el => el.id === ID_DURATION);
+  const copy = new Uint8Array(head);
 
   if (durationEl && (durationEl.size === 4 || durationEl.size === 8)) {
-    const copy = new Uint8Array(bytes);
     writeFloat(copy, durationEl.dataPos, durationEl.size, durationUnits);
-    return copy;
+    return [copy, tail];
   }
 
   const payload = encodeDurationElement(durationUnits, 8);
   const infoSizeBytes = encodeVint(info.size + payload.length, info.sizeLen);
-  const sizeDelta = infoSizeBytes.length - info.sizeLen;
-  const output = new Uint8Array(bytes.length + sizeDelta + payload.length);
-
-  output.set(bytes.subarray(0, info.sizePos), 0);
-  output.set(infoSizeBytes, info.sizePos);
-  output.set(bytes.subarray(info.sizePos + info.sizeLen, info.dataEnd), info.sizePos + infoSizeBytes.length);
-  const insertAt = info.sizePos + infoSizeBytes.length + info.size;
-  output.set(payload, insertAt);
-  output.set(bytes.subarray(info.dataEnd), insertAt + payload.length);
-
   if (!segment.unknown) {
-    const segmentSize = segment.size + payload.length + sizeDelta;
+    const segmentSize = segment.size + payload.length + (infoSizeBytes.length - info.sizeLen);
     const segmentSizeBytes = encodeVint(segmentSize, segment.sizeLen);
-    if (segmentSizeBytes.length !== segment.sizeLen) throw new Error('WebM Segment size grew while patching duration');
-    output.set(segmentSizeBytes, segment.sizePos);
+    if (segmentSizeBytes.length !== segment.sizeLen) return null;
+    copy.set(segmentSizeBytes, segment.sizePos);
   }
-  return output;
+  return [
+    copy.subarray(0, info.sizePos),
+    infoSizeBytes,
+    copy.subarray(info.sizePos + info.sizeLen, info.dataEnd),
+    payload,
+    copy.subarray(info.dataEnd),
+    tail,
+  ];
 }
 
 export async function fixWebmDuration(blob, durationMs) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const patched = patchDuration(bytes, durationMs);
-  return new Blob([patched], { type: blob.type || 'video/webm' });
+  const headSize = Math.min(blob.size, HEAD_BYTES);
+  const head = new Uint8Array(await blob.slice(0, headSize).arrayBuffer());
+  const parts = patchDurationHead(head, blob.slice(headSize), durationMs);
+  if (!parts) return blob;
+  return new Blob(parts, { type: blob.type || 'video/webm' });
 }

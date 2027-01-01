@@ -53,22 +53,23 @@ export const ballBrawl = {
 
     function init(seed, config = {}) {
       cfg = ballBrawlMatchConfig(config);
-      // Whole match is capped at 60s. For the full 1-minute format: 50s of
-      // fighting + 10s for the round-end hold, points, giant winner ball and
-      // endcard. Shorter formats keep their existing smooth pacing.
-      const totalSec = Math.max(15, Math.min(60, Number(config.duration) || Number(cfg.length) || 60));
+      // Ball Brawl always uses the full 1-minute format: 50s of fighting +
+      // 10s for the round-end hold, points, giant winner ball and endcard.
+      const totalSec = 60;
       cfg.totalSec = totalSec;
-      const fullMinute = totalSec >= 55;
-      cfg.countdown = fullMinute ? 0 : Math.min(cfg.countdown, totalSec <= 35 ? 2 : 3);
-      cfg.best = fullMinute || totalSec <= 35 ? 1 : cfg.best;
-      cfg.overHold = fullMinute ? 1 : 2.5;
-      cfg.length = fullMinute
-        ? 50
-        : Math.max(6, Math.min(cfg.length, totalSec - cfg.countdown - 16));
+      cfg.total = totalSec;
+      const fullMinute = true;
+      cfg.fullMinute = fullMinute;
+      cfg.countdown = 0;
+      cfg.best = 1;
+      // Full 1-minute format: exactly 50s fight, 1s round banner,
+      // 9s winner ball / points / scoreboard / endcard (total 60s).
+      cfg.overHold = 1;
+      cfg.length = 50;
       const smooth = cfg.smooth !== 'off';
       R = makeBbRng(cfg.seed);
       G = {
-        c: cfg, smooth, wins: [0, 0], round: 0, fx: [], rings: [], t: 0, wallTime: 0,
+        c: cfg, smooth, wins: [0, 0], round: 0, fx: [], rings: [], t: 0, wallTime: 0, fightTime: 0,
         phase: 'intro', pt: 0, shake: 0, slow: 0, acc: 0, beat: 0, nextBeat: 0,
         fighters: cfg.teams.flatMap((T, ti) => T.f.slice(0, cfg.mode === '1v1' ? 1 : 2)
           .map((f, i) => ({ ...f, ti, i, hits: 0, kos: 0, dmg: 0, best: 0, pts: 0 }))),
@@ -80,7 +81,7 @@ export const ballBrawl = {
     }
 
     function round() {
-      G.items = []; G.drop = 4; G.round++; G.time = 0; G.phase = 'intro'; G.pt = 0; G.tagT = [0, 0];
+      G.items = []; G.drop = 4; G.round++; G.time = 0; G.fightTime = 0; G.phase = 'intro'; G.pt = 0; G.tagT = [0, 0];
       for (const f of G.fighters) {
         const s = f.ti ? 1 : -1;
         Object.assign(f, {
@@ -105,7 +106,10 @@ export const ballBrawl = {
     function hit(a, b, raw) {
       if (b.inv > 0 || b.hp <= 0) return;
       const d = Math.round(C(raw * a.power / b.defense * (a.spin > 0 ? 1.5 : 1) * (b.sh > 0 ? .25 : 1), 1, 35));
-      b.hp = Math.max(G.c.total && G.time < G.c.length * .75 ? 8 : 0, b.hp - d);
+      // In the 1-minute format nobody is knocked out permanently: fighters
+      // stay at 8+ HP for the entire 50s fight, so the match never ends early.
+      const keepAlive = G.c.fullMinute || G.fightTime < G.c.length * .75;
+      b.hp = Math.max(keepAlive ? 8 : 0, b.hp - d);
       b.inv = .45; b.hurt = .4; a.hits++; a.dmg += d;
       a.combo = a.ct > 0 ? a.combo + 1 : 1; a.ct = 2.5; a.best = Math.max(a.best, a.combo); b.combo = 0;
       a.en = Math.min(100, a.en + d * 2.2); b.en = Math.min(100, b.en + d);
@@ -217,7 +221,8 @@ export const ballBrawl = {
         if (a.ti !== b.ti && rel > 100) { if (va >= vb) hit(a, b, rel / 75); else hit(b, a, rel / 75); }
       }
       const hp = [0, 1].map(t => G.fighters.filter(f => f.ti === t).reduce((s, f) => s + f.hp, 0));
-      if (!hp[0] || !hp[1] || G.time >= c.length) {
+      const earlyOut = !c.fullMinute && (!hp[0] || !hp[1]);
+      if (G.fightTime >= c.length || earlyOut) {
         const w = hp[0] !== hp[1] ? +(hp[1] > hp[0]) : (R() < .5 ? 0 : 1);
         G.wins[w]++; G.phase = 'over'; G.pt = 0; G.last = w;
       }
@@ -237,10 +242,11 @@ export const ballBrawl = {
       // Fit the full winner sequence (fold → party → spin → scoreboard → endcard)
       // inside the remaining recording time.
       const full = G.c.endcard === 'on' ? 21 : 17;
-      // Fit the entire winner sequence (points + trophy ball + scoreboard +
-      // endcard) inside the remaining wall-clock time of the whole round.
-      const remain = Math.max(6, (G.c.totalSec || 30) - (G.wallTime || 0));
-      G.rate = Math.max(.75, Math.min(3, full / remain));
+      // Fit the full winner sequence (points + trophy ball + scoreboard +
+      // endcard) into the remaining ~10s of the 60s video. Never clamp to a
+      // slow minimum rate: that was stretching the payoff across ~50s.
+      const remain = Math.max(2, (G.c.totalSec || 60) - (G.wallTime || 0));
+      G.rate = Math.max(1, Math.min(8, full / remain));
     }
 
     function jelly(f, dt) {
@@ -590,6 +596,8 @@ export const ballBrawl = {
         G.pt += dtFrame * (G.rate || 1);
         return;
       }
+      // Real-time 50s fight clock, independent of physics speed/slow-mo.
+      if (G.phase === 'fight') G.fightTime += dtFrame;
       const slow = G.slow > 0 ? (G.smooth ? .55 : .25) : 1;
       G.slow = Math.max(0, G.slow - dtFrame);
       G.acc += dtFrame * G.c.speed * slow;

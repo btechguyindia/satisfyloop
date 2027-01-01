@@ -9,6 +9,10 @@ import { marbleRun } from './MarbleRun.js';
 import { waterCascade } from './WaterCascade.js';
 import { softBallBattle } from './SoftBallBattle.js';
 import { ballBrawl } from './BallBrawl.js';
+import { ballStory } from './BallStory.js';
+import { ballRush } from './BallRush.js';
+import { marbleRace } from './MarbleRace.js';
+import { gravityWell } from './GravityWell.js';
 import { TREND_VARIANTS } from './trendCatalog.js';
 import { createTrendScene } from './TrendScene.js';
 import { THREE_D_SCENES } from './ThreeDScenes.js';
@@ -26,6 +30,10 @@ export const BASE_SCENES = [
   waterCascade,
   softBallBattle,
   ballBrawl,
+  ballStory,
+  ballRush,
+  marbleRace,
+  gravityWell,
 ];
 
 export const TREND_SCENES = TREND_VARIANTS.map(v => createTrendScene(v));

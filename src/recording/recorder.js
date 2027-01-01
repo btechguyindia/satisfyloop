@@ -55,9 +55,11 @@ export class Recorder {
     this.mimeType = pickMimeType();
     const pixels = (this.videoWidth || this.canvas.width || 1920) * (this.videoHeight || this.canvas.height || 1080);
     // High-quality defaults tuned for smooth 60fps exports (Shorts/1080p/4K).
+    // 6 Mbps at 1080x1920 keeps a 60s Short around ~45MB so 50-video batches
+    // stay within the browser's renderer memory limit.
     const videoBitsPerSecond =
       this.videoBitsPerSecond ??
-      (pixels >= 3840 * 2160 ? 35_000_000 : pixels >= 1920 * 1080 ? 16_000_000 : 10_000_000);
+      (pixels >= 3840 * 2160 ? 18_000_000 : pixels >= 1920 * 1080 ? 6_000_000 : 4_000_000);
     const audioBitsPerSecond = 192_000;
     const options = this.mimeType
       ? { mimeType: this.mimeType, videoBitsPerSecond, audioBitsPerSecond }

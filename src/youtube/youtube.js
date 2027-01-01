@@ -109,6 +109,7 @@ export async function uploadVideo({
   categoryId = '24', // Entertainment
   thumbnail = null,
   onProgress,
+  signal,
 }) {
   assertShortVideo(durationMs, videoWidth, videoHeight);
   const token = await getAccessToken(clientId);
@@ -147,7 +148,7 @@ export async function uploadVideo({
   if (!uploadUrl) throw new Error('Missing resumable upload URL from YouTube');
 
   // Step 2: upload bytes (single shot; for very large files chunking could be added)
-  const video = await uploadWithProgress(uploadUrl, token, file, onProgress);
+  const video = await uploadWithProgress(uploadUrl, token, file, onProgress, signal);
 
   // Step 3: try the custom thumbnail. Shorts sometimes need a retry after the
   // video finishes processing, so callers also queue the thumbnail for later.
@@ -279,10 +280,24 @@ export function isUploadLimitExceeded(err) {
   return reason === 'uploadLimitExceeded';
 }
 
-async function uploadWithProgress(uploadUrl, token, file, onProgress) {
+async function uploadWithProgress(uploadUrl, token, file, onProgress, signal) {
   // Use XHR for upload progress
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let settled = false;
+    const finish = (fn, value) => { if (settled) return; settled = true; cleanup(); fn(value); };
+    const cleanup = () => {
+      try { signal?.removeEventListener?.('abort', onAbort); } catch {}
+    };
+    const onAbort = () => {
+      try { xhr.abort(); } catch {}
+      const err = new Error('Upload cancelled.');
+      err.name = 'AbortError';
+      err.cancelled = true;
+      finish(reject, err);
+    };
+    if (signal?.aborted) { onAbort(); return; }
+    try { signal?.addEventListener?.('abort', onAbort, { once: true }); } catch {}
     xhr.open('PUT', uploadUrl);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('Content-Type', file.type || 'video/webm');
@@ -291,20 +306,27 @@ async function uploadWithProgress(uploadUrl, token, file, onProgress) {
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        try { resolve(JSON.parse(xhr.responseText)); }
-        catch { resolve({ raw: xhr.responseText }); }
+        try { finish(resolve, JSON.parse(xhr.responseText)); }
+        catch { finish(resolve, { raw: xhr.responseText }); }
       } else {
         const err = new Error(`YouTube upload failed (${xhr.status}): ${xhr.responseText}`);
         err.status = xhr.status;
         err.body = xhr.responseText;
         err.reason = extractYoutubeReason(xhr.responseText);
-        reject(err);
+        finish(reject, err);
       }
     };
-    xhr.onerror = () => reject(new Error('Network error during YouTube upload'));
+    xhr.onerror = () => finish(reject, new Error('Network error during YouTube upload'));
     xhr.ontimeout = () => {
       try { xhr.abort(); } catch {}
-      reject(new Error('YouTube upload timed out (120s).'));
+      finish(reject, new Error('YouTube upload timed out (120s).'));
+    };
+    xhr.onabort = () => {
+      if (signal?.aborted) return; // handled by onAbort
+      const err = new Error('Upload cancelled.');
+      err.name = 'AbortError';
+      err.cancelled = true;
+      finish(reject, err);
     };
     xhr.timeout = 120_000;
     xhr.send(file);

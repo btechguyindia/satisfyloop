@@ -1,4 +1,5 @@
 // Shared deterministic config + variation for the Ball Brawl series.
+import { pickCompetitors } from '../ideas/competitionNames.js';
 // Ported and improved from the Ball Brawl Studio reference, kept isolated from
 // all other SatisfyLoop scenes so existing presets remain untouched.
 
@@ -86,11 +87,12 @@ export function variantBallBrawl(cfgInput, seedOverride) {
   const cols = [...COLORS];
   const take = (arr) => arr.splice((R() * arr.length) | 0, 1)[0];
 
+  const [compA, compB] = pickCompetitors(R);
   // Alternate team hues so both sides stay readable across every variant.
   c.teams = [0, 1].map(t => {
     const color = take(cols);
     return {
-      name: `${W1[(t * 5 + (R() * 5 | 0)) % W1.length]} ${pick(W2)}`,
+      name: t === 0 ? compA : compB,
       color,
       f: [0, 1].map(() => {
         const st = [pick([-0.2, 0, 0.2]), pick([-0.1, 0, 0.1])];
@@ -140,6 +142,7 @@ export function ballBrawlMeta(settings = {}) {
     `Arena: ${cfg.arena} · Winner style: ${cfg.style} · Seed: ${cfg.seed}`,
     'Squishy jelly balls, emoji hits, power-ups, points and a giant winner ball transformation.',
     'Every frame is generated live in code — no AI-generated video, no copyrighted audio.',
+    'Just for fun and entertainment — never intended to hurt or offend anyone.',
     '#ballbrawl #softball #satisfying #shorts',
   ].join('\n');
   return { cfg, title, hook, description };
