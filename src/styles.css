@@ -373,13 +373,18 @@ a { color: var(--accent); text-decoration: none; }
 .sidebar {
   position: sticky;
   top: 0;
+  align-self: start;
   height: 100dvh;
   max-height: 100dvh;
+  min-height: 0;
   padding: 23px 20px 34px;
   border-left: 1px solid rgba(215, 232, 220, .1);
   background: linear-gradient(180deg, rgba(16, 21, 22, .97), rgba(10, 14, 15, .97));
   box-shadow: -20px 0 60px rgba(0,0,0,.13);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-color: #3a4540 transparent;
   scrollbar-width: thin;
 }
