@@ -17,14 +17,15 @@ export function pickMimeType() {
 }
 
 export class Recorder {
-  constructor({ canvas, audioStream, fps = 60, videoBitsPerSecond }) {
+  constructor({ canvas, audioStream, fps = 60, videoBitsPerSecond, maxDurationMs = 0 }) {
     this.canvas = canvas;
     this.audioStream = audioStream; // MediaStream from AudioContext destination
     this.fps = fps;
     this.videoBitsPerSecond = videoBitsPerSecond;
+    this.maxDurationMs = Math.max(0, Number(maxDurationMs) || 0);
     this.mediaRecorder = null;
     this.chunks = [];
-    this.state = 'idle'; // idle | recording | stopped
+    this.state = 'idle'; // idle | recording | stopping | stopped
     this.mimeType = '';
     this.startedAt = 0;
     this.durationMs = 0;
@@ -32,6 +33,9 @@ export class Recorder {
     this.videoHeight = 0;
     this.onStop = null;
     this.onError = null;
+    this.hardStopTimer = null;
+    this.finalizeTimer = null;
+    this.finalized = false;
   }
 
   start(timesliceMs = 1000) {
@@ -74,51 +78,92 @@ export class Recorder {
 
     this.chunks = [];
     this.state = 'recording';
+    this.finalized = false;
     this.startedAt = performance.now();
+    this.clearTimers();
 
     this.mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) this.chunks.push(e.data);
     };
     this.mediaRecorder.onerror = (e) => {
       this.state = 'idle';
+      this.clearTimers();
       this.onError?.(e.error || e);
     };
-    this.mediaRecorder.onstop = async () => {
-      this.durationMs = performance.now() - this.startedAt;
-      this.state = 'stopped';
-      const rawBlob = new Blob(this.chunks, { type: this.mimeType || 'video/webm' });
-      // Release chunk references for memory
-      const chunks = this.chunks;
-      this.chunks = [];
-      let blob = rawBlob;
-      try {
-        if (blob.type.includes('webm')) blob = await fixWebmDuration(blob, this.durationMs);
-      } catch (e) {
-        console.warn('Could not patch WebM duration; uploading original blob.', e);
-      }
-      this.onStop?.({
-        blob,
-        rawBlob,
-        mimeType: blob.type || this.mimeType || 'video/webm',
-        durationMs: this.durationMs,
-        videoWidth: this.videoWidth,
-        videoHeight: this.videoHeight,
-        chunksCount: chunks.length,
-      });
+    this.mediaRecorder.onstop = () => {
+      this.finalize();
     };
 
     this.mediaRecorder.start(timesliceMs);
+
+    // Recorder-owned hard cap: independent of rAF and app timers, so a stuck
+    // frame loop or throttled tab can never let a Short overrun its duration.
+    if (this.maxDurationMs > 0) {
+      this.hardStopTimer = setTimeout(() => this.stop(), this.maxDurationMs);
+    }
+  }
+
+  clearTimers() {
+    if (this.hardStopTimer) { clearTimeout(this.hardStopTimer); this.hardStopTimer = null; }
+    if (this.finalizeTimer) { clearTimeout(this.finalizeTimer); this.finalizeTimer = null; }
+  }
+
+  async finalize() {
+    if (this.finalized) return;
+    this.finalized = true;
+    this.clearTimers();
+    this.state = 'stopped';
+    const elapsed = performance.now() - this.startedAt;
+    this.durationMs = this.maxDurationMs > 0 ? Math.min(elapsed, this.maxDurationMs) : elapsed;
+    const rawBlob = new Blob(this.chunks, { type: this.mimeType || 'video/webm' });
+    // Release chunk references for memory
+    const chunks = this.chunks;
+    this.chunks = [];
+    let blob = rawBlob;
+    try {
+      if (blob.type.includes('webm')) blob = await fixWebmDuration(blob, this.durationMs);
+    } catch (e) {
+      console.warn('Could not patch WebM duration; uploading original blob.', e);
+    }
+    this.onStop?.({
+      blob,
+      rawBlob,
+      mimeType: blob.type || this.mimeType || 'video/webm',
+      durationMs: this.durationMs,
+      videoWidth: this.videoWidth,
+      videoHeight: this.videoHeight,
+      chunksCount: chunks.length,
+    });
   }
 
   stop() {
-    if (this.mediaRecorder && this.state === 'recording') {
-      try { this.mediaRecorder.requestData(); } catch {}
-      this.mediaRecorder.stop();
+    if (this.state !== 'recording') return;
+    this.state = 'stopping';
+    this.clearTimers();
+    let stoppedNative = false;
+    try {
+      if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
+        try { this.mediaRecorder.requestData(); } catch {}
+        this.mediaRecorder.stop();
+        stoppedNative = true;
+      }
+    } catch (e) {
+      console.warn('MediaRecorder.stop failed; finalizing manually.', e);
+    }
+    // If Chromium never emits `onstop`, finalize from collected chunks anyway.
+    if (stoppedNative) {
+      this.finalizeTimer = setTimeout(() => this.finalize(), 1500);
+    } else {
+      this.finalize();
     }
   }
 
   requestFrame() {
     if (this.state !== 'recording') return;
+    if (this.maxDurationMs > 0 && performance.now() - this.startedAt >= this.maxDurationMs) {
+      this.stop();
+      return;
+    }
     try { this.videoTrack?.requestFrame?.(); } catch {}
   }
 

@@ -334,6 +334,7 @@ export default function App() {
   const audioRef = useRef(null);
   const recorderRef = useRef(null);
   const recordTimerRef = useRef(null);
+  const recordWatchdogRef = useRef(null);
   const recordStartTimeRef = useRef(0);
   const stopRecordingRef = useRef(null);
   const freqFocusTimerRef = useRef(null);
@@ -421,6 +422,8 @@ export default function App() {
     isCinematicScene(settings.scene) || localStorage.getItem('sl_dimension_mode') === '3d' ? '3d' : '2d'
   );
   const [soundOn, setSoundOn] = useState(true);
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -437,6 +440,7 @@ export default function App() {
 
   const ensureAudio = useCallback(async () => {
     if (!audioRef.current) audioRef.current = new AudioEngine();
+    audioRef.current.enabled = soundOnRef.current;
     audioRef.current.updateSettings(settingsRef.current);
     try { await audioRef.current.ensureRunning(); } catch {}
   }, []);
@@ -619,7 +623,7 @@ export default function App() {
             recordElapsedUiRef.current = whole;
             setRecordElapsed(whole);
           }
-          const dur = settingsRef.current.duration;
+          const dur = effectiveDuration(settingsRef.current);
           if (dur > 0 && elapsed >= dur) {
             stopRecordingRef.current?.();
           }
@@ -832,11 +836,14 @@ export default function App() {
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
+    soundOnRef.current = next;
     const eng = audioRef.current;
     if (eng) {
       eng.enabled = next;
       if (eng.ctx) eng.master?.gain.setTargetAtTime(next ? settingsRef.current.volume : 0, eng.ctx.currentTime, 0.05);
     }
+    // Unlock the AudioContext on the gesture that turns sound back on.
+    if (next) ensureAudio();
     setStatus(next ? 'Sound on.' : 'Sound muted.');
   };
 
@@ -909,8 +916,8 @@ export default function App() {
     const loop = loopRef.current;
     if (!loop) return;
     if (loop.running) { loop.stop(); setPlaying(false); audioRef.current?.suspend(); }
-    else { loop.start(); setPlaying(true); audioRef.current?.resume(); }
-  }, []);
+    else { loop.start(); setPlaying(true); ensureAudio(); }
+  }, [ensureAudio]);
 
   const startRecording = useCallback(async () => {
     if (recorderRef.current?.isRecording()) return;
@@ -924,7 +931,8 @@ export default function App() {
     const hookText = hookForSettingsRef.current(settingsRef.current);
     hookOverlayRef.current = { text: settingsRef.current.scene === 'ballBrawl' ? '' : hookText, startedAt: performance.now(), durationMs: HOOK_OVERLAY_MS };
     audioRef.current?.startBackingTrack?.({ loop: true });
-    const rec = new Recorder({ canvas, audioStream, fps: 30 });
+    const targetDurationMs = effectiveDuration(settingsRef.current) * 1000;
+    const rec = new Recorder({ canvas, audioStream, fps: 30, maxDurationMs: targetDurationMs });
     recorderRef.current = rec;
     bestThumbRef.current = { score: -1, dataUrl: canvasToDataUrl(canvas, 'image/jpeg', 0.9) };
     lastThumbSampleRef.current = 0;
@@ -935,10 +943,11 @@ export default function App() {
       if (!batchRef.current.active) loopRef.current?.setFastTick?.(false);
       audioRef.current?.stopBackingTrack?.();
       if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
+      if (recordWatchdogRef.current) { clearInterval(recordWatchdogRef.current); recordWatchdogRef.current = null; }
       setRecording(false);
       let blob = rawBlob;
       let mimeType = rawMimeType;
-      const targetDurationMs = effectiveDuration(settingsRef.current) * 1000;
+      const targetDurationMs = rec.maxDurationMs || effectiveDuration(settingsRef.current) * 1000;
       const durationMs = Math.min(Math.max(Number(rawDurationMs) || targetDurationMs, 1), targetDurationMs);
       const capturedFrames = renderedFramesRef.current;
       recordElapsedRef.current = 0;
@@ -1228,6 +1237,8 @@ export default function App() {
     };
     rec.onError = (e) => {
       loopRef.current?.setFastTick?.(false);
+      if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
+      if (recordWatchdogRef.current) { clearInterval(recordWatchdogRef.current); recordWatchdogRef.current = null; }
       setError(`Recording error: ${e?.message || e}`);
       setRecording(false);
       if (batchRef.current.active) {
@@ -1248,20 +1259,31 @@ export default function App() {
       recordElapsedUiRef.current = 0;
       renderedFramesRef.current = 0;
       if (recordTimerRef.current) clearTimeout(recordTimerRef.current);
+      if (recordWatchdogRef.current) clearInterval(recordWatchdogRef.current);
       // Wall-clock stop: requestAnimationFrame can be throttled to a crawl in
       // background tabs, so never rely on it to end a Shorts recording.
-      recordTimerRef.current = setTimeout(() => stopRecordingRef.current?.(), effectiveDuration(settingsRef.current) * 1000 + 250);
+      recordTimerRef.current = setTimeout(() => stopRecordingRef.current?.(), targetDurationMs + 250);
+      // Independent watchdog: force-stop if rAF and the single timeout both stall.
+      recordWatchdogRef.current = setInterval(() => {
+        const recNow = recorderRef.current;
+        if (recNow?.isRecording() && performance.now() - recordStartTimeRef.current >= targetDurationMs + 500) {
+          try { recNow.stop(); } catch (e) { console.warn('Watchdog stop failed', e); }
+        }
+      }, 1000);
       setRecordElapsed(0);
       setRecording(true);
       setStatus('Recording...');
     } catch (e) {
+      if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
+      if (recordWatchdogRef.current) { clearInterval(recordWatchdogRef.current); recordWatchdogRef.current = null; }
       setError(e.message || String(e));
     }
   }, [ensureAudio]);
 
   const stopRecording = useCallback(() => {
     if (recordTimerRef.current) { clearTimeout(recordTimerRef.current); recordTimerRef.current = null; }
-    recorderRef.current?.stop();
+    if (recordWatchdogRef.current) { clearInterval(recordWatchdogRef.current); recordWatchdogRef.current = null; }
+    try { recorderRef.current?.stop(); } catch (e) { console.warn('stopRecording failed', e); }
   }, []);
   useEffect(() => { stopRecordingRef.current = stopRecording; }, [stopRecording]);
 
@@ -1901,7 +1923,7 @@ export default function App() {
           {recording && (
             <div className="canvas-overlay">
               <span className="rec-dot" aria-hidden="true"></span>
-              <span className="status-pill">REC {fmtTime(recordElapsed)} / {fmtTime(settings.duration)}</span>
+              <span className="status-pill">REC {fmtTime(recordElapsed)} / {fmtTime(effectiveDuration(settings))}</span>
             </div>
           )}
         </div>
