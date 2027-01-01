@@ -359,7 +359,8 @@ export default function App() {
   const [status, setStatus] = useState('Ready.');
   const [error, setError] = useState('');
   const [savedBatch, setSavedBatch] = useState(null);
-  const [ytClientId, setYtClientId] = useState(() => localStorage.getItem('sl_yt_client_id') || '');
+  const DEFAULT_YT_CLIENT_ID = '880883465751-4g960mkaregicaaccoujb614harvkhle.apps.googleusercontent.com';
+  const [ytClientId, setYtClientId] = useState(() => localStorage.getItem('sl_yt_client_id') || DEFAULT_YT_CLIENT_ID);
   const [audioCredit, setAudioCredit] = useState(() => localStorage.getItem('sl_audio_credit') || '');
   const [ytPrivacy, setYtPrivacy] = useState('public');
   const [ytCategory, setYtCategory] = useState('24');
@@ -1036,7 +1037,7 @@ export default function App() {
       // Scheduled auto-upload flow
       if (hourlyJobRef.current.pendingUpload) {
         hourlyJobRef.current.pendingUpload = false;
-        const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
+        const clientId = (localStorage.getItem('sl_yt_client_id') || ytClientId || DEFAULT_YT_CLIENT_ID || '').trim();
         if (clientId) {
           try {
             setYtStatus('Uploading scheduled video...');
@@ -1090,7 +1091,7 @@ export default function App() {
         // Await local save so large 60s blobs don't pile up across batch items.
         try { await saveBlob(blob, fileName, saveDirHandleRef.current); } catch (e) { console.warn('Local batch save failed:', e); }
 
-        const clientId = localStorage.getItem('sl_yt_client_id') || ytClientId;
+        const clientId = (localStorage.getItem('sl_yt_client_id') || ytClientId || DEFAULT_YT_CLIENT_ID || '').trim();
         let limitExceeded = false;
         let uploadedVideoId = currentItem?.videoId || '';
         if (clientId && !uploadedVideoId) {
@@ -1701,12 +1702,16 @@ export default function App() {
   };
 
   const saveYtClientId = (val) => {
-    setYtClientId(val);
-    localStorage.setItem('sl_yt_client_id', val);
+    const next = (val || DEFAULT_YT_CLIENT_ID).trim();
+    setYtClientId(next);
+    localStorage.setItem('sl_yt_client_id', next);
+    ytClientIdRef.current = next;
   };
 
   const authorizeYouTube = async () => {
-    if (!ytClientId) { setError('Enter a Google OAuth Client ID first.'); return; }
+    const clientId = (ytClientId || localStorage.getItem('sl_yt_client_id') || DEFAULT_YT_CLIENT_ID).trim();
+    if (!clientId) { setError('Enter a Google OAuth Client ID first.'); return; }
+    if (clientId !== ytClientId) setYtClientId(clientId);
     setYtAuthBusy(true);
     setYtAuthStatus('');
     setError('');
