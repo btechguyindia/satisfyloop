@@ -35,10 +35,11 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
   const animationPreset = findAnimationPreset(settings);
   if (animationPreset || settings.scene === 'waterCascade') {
     const smooth = settings.motionProfile === 'hyper-smooth';
+    const rush = settings.motionProfile === 'hyper-rush';
     const subject = animationPreset?.subject || scene?.name || 'Satisfying animation';
     const presetName = animationPreset?.name || subject;
     const treatment = animationPreset ? presetName.replace(`${subject} — `, '') : '';
-    const title = `${subject}: ${treatment || 'Satisfying Flow'}${smooth ? ' · Hyper Smooth' : ''} | Oddly Satisfying${isShort ? ' #Shorts' : ''}`;
+    const title = `${subject}: ${treatment || 'Satisfying Flow'}${rush ? ' · Hyper Speed' : smooth ? ' · Hyper Smooth' : ''} | Oddly Satisfying${isShort ? ' #Shorts' : ''}`;
     const tags = [
       subject.toLowerCase(),
       presetName.toLowerCase(),
@@ -46,8 +47,8 @@ export function generateMetadata(settings, videoNumber = 1, idea = null) {
       'satisfying animation',
       'procedural animation',
       'relaxing visuals',
-      smooth ? 'hyper smooth' : '',
-      smooth ? 'satisfying loop' : '',
+      rush ? 'hyper speed' : smooth ? 'hyper smooth' : '',
+      smooth || rush ? 'satisfying loop' : '',
       isShort ? 'youtube shorts' : '',
     ].filter(Boolean);
     const description = [

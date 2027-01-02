@@ -17,6 +17,8 @@ import { TREND_VARIANTS } from './trendCatalog.js';
 import { createTrendScene } from './TrendScene.js';
 import { THREE_D_SCENES } from './ThreeDScenes.js';
 import { VIRAL_SCENES } from './ViralScenes.js';
+import { HYPER_SCENES } from './HyperScenes.js';
+import { emojiTerritoryWar } from './EmojiTerritoryWar.js';
 
 export const BASE_SCENES = [
   bouncingBalls,
@@ -38,8 +40,10 @@ export const BASE_SCENES = [
 
 export const TREND_SCENES = TREND_VARIANTS.map(v => createTrendScene(v));
 
-export const SCENES = [...BASE_SCENES, ...VIRAL_SCENES, ...THREE_D_SCENES, ...TREND_SCENES];
-export { THREE_D_SCENES, VIRAL_SCENES };
+export const HYPER_SCENES_WITH_BATTLE = [...HYPER_SCENES, emojiTerritoryWar];
+
+export const SCENES = [...BASE_SCENES, ...HYPER_SCENES_WITH_BATTLE, ...VIRAL_SCENES, ...THREE_D_SCENES, ...TREND_SCENES];
+export { THREE_D_SCENES, VIRAL_SCENES, HYPER_SCENES_WITH_BATTLE as HYPER_SCENES };
 
 export const SCENE_MAP = Object.fromEntries(SCENES.map(s => [s.id, s]));
 

@@ -1,4 +1,4 @@
-import { BASE_SCENES, VIRAL_SCENES, THREE_D_SCENES } from './index.js';
+import { BASE_SCENES, VIRAL_SCENES, THREE_D_SCENES, HYPER_SCENES } from './index.js';
 
 const TREATMENTS = [
   { id: 'warm-studio', name: 'Warm Studio', palette: 4, speed: 0.82, gravity: 0.92, count: 18, size: 0.9 },
@@ -23,13 +23,23 @@ const TREATMENTS = [
   { id: 'color-study', name: 'Color Study', palette: 6, speed: 1.16, gravity: 0.98, count: 32, size: 1.16 },
 ];
 
-const SUBJECT_SCENES = [...BASE_SCENES, ...VIRAL_SCENES, ...THREE_D_SCENES];
+// High-speed, always-smooth treatments for the new hyper animation family.
+const HYPER_TREATMENTS = [
+  { id: 'hyper-velocity', name: 'Hyper Velocity', palette: 3, speed: 2.1, gravity: 1.0, count: 22, size: 0.92 },
+  { id: 'turbo-silk', name: 'Turbo Silk', palette: 5, speed: 2.5, gravity: 0.9, count: 26, size: 1.05 },
+  { id: 'mach-gloss', name: 'Mach Gloss', palette: 1, speed: 2.8, gravity: 1.1, count: 30, size: 0.85 },
+  { id: 'warp-glide', name: 'Warp Glide', palette: 6, speed: 3.2, gravity: 1.0, count: 34, size: 1.0 },
+  { id: 'liquid-lightning', name: 'Liquid Lightning', palette: 0, speed: 3.6, gravity: 1.05, count: 38, size: 0.9 },
+  { id: 'sonic-bloom', name: 'Sonic Bloom', palette: 7, speed: 4.0, gravity: 0.95, count: 42, size: 1.12 },
+];
+
+const SUBJECT_SCENES = [...BASE_SCENES, ...VIRAL_SCENES, ...THREE_D_SCENES, ...HYPER_SCENES];
 
 export const ANIMATION_SUBJECTS = SUBJECT_SCENES.map(scene => scene.name);
 export const ANIMATION_SCENE_IDS = SUBJECT_SCENES.map(scene => scene.id);
 
-export const ANIMATION_PRESETS = SUBJECT_SCENES.flatMap(scene =>
-  TREATMENTS.map(treatment => ({
+function makePreset(scene, treatment, motionProfile = '') {
+  return {
     id: `${scene.id}-${treatment.id}`,
     name: `${scene.name} — ${treatment.name}`,
     subject: scene.name,
@@ -42,9 +52,15 @@ export const ANIMATION_PRESETS = SUBJECT_SCENES.flatMap(scene =>
       gravity: treatment.gravity,
       count: treatment.count,
       size: treatment.size,
+      motionProfile,
     },
-  }))
-);
+  };
+}
+
+export const ANIMATION_PRESETS = [
+  ...SUBJECT_SCENES.flatMap(scene => TREATMENTS.map(t => makePreset(scene, t))),
+  ...HYPER_SCENES.flatMap(scene => HYPER_TREATMENTS.map(t => makePreset(scene, t, 'hyper-rush'))),
+];
 
 export function findAnimationPreset(settings) {
   if (!settings) return null;

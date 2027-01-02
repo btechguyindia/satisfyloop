@@ -25,6 +25,7 @@ import { getAccessToken, uploadVideo, uploadThumbnail, listMyVideos, updateVideo
 import { RETITLE_PACK } from './youtube/retitlePackData.js';
 import { VIRAL_IDEAS, VIRAL_CATEGORIES, VIRAL_IDEA_MAP, pickViralIdea, resolveIdea, sceneForIdea, ideaHook } from './ideas/viralIdeas.js';
 import { ANIMATION_PRESETS, ANIMATION_SUBJECTS, ANIMATION_SCENE_IDS, findAnimationPreset } from './scenes/animationPresets.js';
+import { HYPER_SCENES } from './scenes/index.js';
 import { CinematicRenderer } from './engine/cinematicRenderer.js';
 import { BALL_BRAWL_BATCH_ITEMS, ballBrawlBatchItemKey, batchBallBrawlSettings } from './scenes/ballBrawlBatch.js';
 import { mergeBallBrawlConfig, DEFAULT_BALL_BRAWL, variantBallBrawl } from './scenes/ballBrawlConfig.js';
@@ -99,8 +100,8 @@ function saveBatchUpload(key, data) {
 function batchItemKey(item) {
   return ballBrawlBatchItemKey(item);
 }
-function shuffleAnimationPresets() {
-  const presets = [...ANIMATION_PRESETS];
+function shuffleAnimationPresets(pool = ANIMATION_PRESETS) {
+  const presets = [...pool];
   for (let i = presets.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [presets[i], presets[j]] = [presets[j], presets[i]];
@@ -466,12 +467,13 @@ export default function App() {
     }
     const activeIdea = resolveIdea(viralIdeaIdRef.current, nextSettings.seed, viralCategoryRef.current);
     const isBrawl = sceneDef.id === 'ballBrawl';
-    const isSmooth = nextSettings.motionProfile === 'hyper-smooth';
+    const isRush = nextSettings.motionProfile === 'hyper-rush';
+    const isSmooth = isRush || nextSettings.motionProfile === 'hyper-smooth';
     const isHyper = !isSmooth && (activeIdea?.category === 'hyperdynamic' || nextSettings.scene === 'viralHyperLoop');
     // Ball Brawl has its own camera, shake and HUD; keep the reference animation exact.
     directorRef.current = isBrawl ? null : createDirector(
       `${nextSettings.seed}|${nextSettings.scene}|${nextSettings.palette}|${activeIdea?.category || ''}|${nextSettings.motionProfile || ''}`,
-      { category: activeIdea?.category || '', profile: isSmooth ? 'hyper-smooth' : isHyper ? 'hyperdynamic' : 'cinematic', loopSec: 8 }
+      { category: activeIdea?.category || '', profile: isRush ? 'hyper-rush' : isSmooth ? 'hyper-smooth' : isHyper ? 'hyperdynamic' : 'cinematic', loopSec: 8 }
     );
     const scene = sceneRef.current;
     scene.hideFrequencyOverlay = isBrawl;
@@ -742,7 +744,7 @@ export default function App() {
     if (String(s.hookText || '').trim()) return String(s.hookText).trim().slice(0, 90);
     const animationPreset = findAnimationPreset(s);
     if (animationPreset || s.scene === 'waterCascade') {
-      const suffix = s.motionProfile === 'hyper-smooth' ? ' — HYPER SMOOTH' : ' IN MOTION';
+      const suffix = s.motionProfile === 'hyper-rush' ? ' — HYPER SPEED' : s.motionProfile === 'hyper-smooth' ? ' — HYPER SMOOTH' : ' IN MOTION';
       return `${(animationPreset?.subject || getScene(s.scene).name).toUpperCase()}${suffix}`.slice(0, 90);
     }
     const idea = ideaForSettings(s);
@@ -783,7 +785,7 @@ export default function App() {
   const selectAnimationPreset = (preset) => {
     prepareAnimationSelection(preset.settings.scene);
     if (viralIdeaId !== 'auto') selectViralIdea('auto');
-    const next = { ...settingsRef.current, ...preset.settings };
+    const next = { ...settingsRef.current, ...preset.settings, motionProfile: preset.settings.motionProfile || '' };
     settingsRef.current = next;
     setSettings(next);
     setStatus(`Animation selected: ${preset.name}.`);
@@ -1327,6 +1329,8 @@ export default function App() {
 
   const startBatch = async (countArg, options = {}) => {
     const smooth = !!options.smooth;
+    const profile = options.profile || (smooth ? 'hyper-smooth' : '');
+    const presetPool = options.presetPool || ANIMATION_PRESETS;
     const n = Number(countArg ?? batchCount);
     if (!Number.isInteger(n) || n < 1 || n > 400) {
       setError('Enter a whole number between 1 and 400 for Batch count.');
@@ -1337,7 +1341,7 @@ export default function App() {
       return;
     }
     const uploads = readBatchUploads();
-    const presetOrder = shuffleAnimationPresets();
+    const presetOrder = shuffleAnimationPresets(presetPool);
     const freshPresets = presetOrder.filter(preset => !uploads[batchItemKey(preset.settings)]?.videoId);
     const orderedPresets = [...freshPresets, ...presetOrder.filter(preset => uploads[batchItemKey(preset.settings)]?.videoId)];
     const items = Array.from({ length: n }, (_, i) => {
@@ -1348,7 +1352,7 @@ export default function App() {
         ...preset.settings,
         presetId: preset.id,
         presetName: preset.name,
-        motionProfile: smooth ? 'hyper-smooth' : '',
+        motionProfile: profile,
         status: i === 0 ? 'active' : 'queued',
         file: prev?.file || '',
         videoId: prev?.videoId || '',
@@ -1371,7 +1375,7 @@ export default function App() {
     const nextSettings = {
       ...settingsRef.current,
       ...batchAnimationSettings(items[startIdx]),
-      motionProfile: smooth ? 'hyper-smooth' : '',
+      motionProfile: profile,
       resolution: 'shorts',
       duration: effectiveDuration({ ...settingsRef.current, ...batchAnimationSettings(items[startIdx]) }),
     };
@@ -1380,7 +1384,7 @@ export default function App() {
     setSettings(nextSettings);
     applyResolution(nextSettings.resolution);
     initScene(nextSettings);
-    setStatus(`Batch started: ${n} ${smooth ? 'hyper-smooth ' : ''}shorts.`);
+    setStatus(`Batch started: ${n} ${profile === 'hyper-rush' ? 'hyper-speed ' : smooth ? 'hyper-smooth ' : ''}shorts.`);
     setTimeout(() => startRecording(), 400);
   };
 
@@ -1446,6 +1450,14 @@ export default function App() {
     if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
     if (autoHourlyRef.current) stopAutoHourly();
     await startBatch(batchCount, { smooth: true });
+  };
+
+  const startHyperSpeedBatch = async () => {
+    if (recording || batchRef.current.active) { setError('A recording or batch is already running.'); return; }
+    if (autoHourlyRef.current) stopAutoHourly();
+    const hyperIds = new Set(HYPER_SCENES.map(s => s.id));
+    const presetPool = ANIMATION_PRESETS.filter(p => hyperIds.has(p.settings.scene) && p.settings.motionProfile === 'hyper-rush');
+    await startBatch(batchCount, { profile: 'hyper-rush', presetPool });
   };
 
   const startBallBrawlBatch = async () => {
@@ -2017,6 +2029,7 @@ export default function App() {
           </div>
           <button className="btn btn-full btn-sm" onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
           <button className="btn btn-full btn-primary-sm" onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn btn-full btn-sm" onClick={startHyperSpeedBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Speed</button>
           <button className="btn btn-full btn-sm" onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
           {ytProgress !== null && <div className="progress progress-sm"><div style={{ width: `${Math.round(ytProgress * 100)}%` }} /></div>}
           {ytStatus && <div className="notice success notice-sm">{ytStatus}</div>}
@@ -2368,6 +2381,7 @@ export default function App() {
             {!batchRef.current.active ? <button className="btn" onClick={() => startBatch()} disabled={recording}>Start Batch</button> : <button className="btn danger" onClick={stopBatch}>Stop Batch</button>}
           </div>
           <button className="btn btn-full btn-sm" onClick={startBallBrawlBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Ball Brawl (1 Min)</button>
+          <button className="btn btn-full btn-sm" onClick={startHyperSpeedBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Speed</button>
           <button className="btn btn-full btn-sm" onClick={startHyperSmoothBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Hyper Smooth</button>
           <button className="btn btn-full btn-sm" onClick={startStyleBatch} disabled={recording || batchRef.current.active}>Record & Upload {batchCount} Unique Styles</button>
           <button className="btn btn-full btn-sm" onClick={startBulkUpload} disabled={recording || batchRef.current.active}>Record & Save {batchCount} Shorts</button>

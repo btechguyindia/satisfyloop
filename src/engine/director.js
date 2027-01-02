@@ -5,7 +5,8 @@
 
 export function createDirector(seed = 'director', options = {}) {
   const opts = typeof options === 'string' ? { profile: options } : (options || {});
-  const smooth = opts.profile === 'hyper-smooth';
+  const rush = opts.profile === 'hyper-rush';
+  const smooth = opts.profile === 'hyper-smooth' || rush;
   const hyper = !smooth && (opts.profile === 'hyperdynamic' || opts.category === 'hyperdynamic');
   const periodic = smooth || hyper;
   const loopSec = periodic ? Math.max(4, Number(opts.loopSec) || 8) : 0;
@@ -102,10 +103,15 @@ export function createDirector(seed = 'director', options = {}) {
 
     if (smooth) {
       // Silky, continuous easings with integer harmonics so the loop never hiccups.
-      speedMul = 1.06 + 0.055 * Math.sin(t * phase * 2) + 0.03 * Math.sin(t * phase * 3 + 0.6);
-      zoom = 1.055 + 0.014 * Math.sin(t * phase + 0.3) + 0.007 * Math.sin(t * phase * 3 + 1.2);
-      panX = 0.007 * Math.sin(t * phase * 2) + 0.003 * Math.sin(t * phase * 3 + 0.5);
-      panY = 0.005 * Math.cos(t * phase) + 0.002 * Math.sin(t * phase * 4);
+      // hyper-rush keeps that same smooth curve while holding a faster baseline.
+      speedMul = (rush ? 1.32 : 1.06)
+        + (rush ? 0.08 : 0.055) * Math.sin(t * phase * 2)
+        + (rush ? 0.04 : 0.03) * Math.sin(t * phase * 3 + 0.6);
+      zoom = (rush ? 1.06 : 1.055)
+        + (rush ? 0.018 : 0.014) * Math.sin(t * phase + 0.3)
+        + 0.007 * Math.sin(t * phase * 3 + 1.2);
+      panX = (rush ? 0.009 : 0.007) * Math.sin(t * phase * 2) + 0.003 * Math.sin(t * phase * 3 + 0.5);
+      panY = (rush ? 0.007 : 0.005) * Math.cos(t * phase) + 0.002 * Math.sin(t * phase * 4);
     } else if (hyper) {
       // Integer harmonics over the loop keep the baseline seamless at the wrap point.
       speedMul = 1.18 + 0.10 * Math.sin(t * phase * 2) + 0.06 * Math.sin(t * phase * 5 + 0.7);
@@ -133,7 +139,8 @@ export function createDirector(seed = 'director', options = {}) {
         const p = smoothstep(preStart, b.at, t);
         kind = b.kind;
         if (smooth) {
-          speedMul = Math.min(speedMul, 1 - 0.08 * easeOut(p) * b.power);
+          const lift = rush ? 0.25 : 0;
+          speedMul = Math.min(speedMul, (1 + lift) - (rush ? 0.05 : 0.08) * easeOut(p) * b.power);
           zoom += 0.010 * easeOut(p) * b.power;
           panX += 0.002 * b.dir * p * b.power;
           anticipation = Math.max(anticipation, 0.35 * easeOut(p) * b.power);
@@ -157,22 +164,23 @@ export function createDirector(seed = 'director', options = {}) {
         const p = (t - b.at) / Math.max(0.001, b.hold);
         kind = b.kind;
         if (smooth) {
+          const boost = rush ? 0.3 : 0;
           if (b.kind === 'swell') {
-            speedMul *= 0.94;
+            speedMul = Math.max(speedMul * 0.94, 1.12 + boost);
             zoom += 0.014 * Math.sin(p * Math.PI) * b.power;
             anticipation = Math.max(anticipation, 0.42 * Math.sin(p * Math.PI) * b.power);
           } else if (b.kind === 'glide') {
-            speedMul = Math.max(speedMul, 1.13 + 0.05 * Math.sin(p * Math.PI) * b.power);
+            speedMul = Math.max(speedMul, 1.13 + boost + 0.05 * Math.sin(p * Math.PI) * b.power);
             zoom += 0.008 * Math.sin(p * Math.PI);
             panX += 0.004 * b.dir * Math.sin(p * Math.PI) * b.power;
             payoff = Math.max(payoff, 0.25 * Math.sin(p * Math.PI) * b.power);
           } else if (b.kind === 'release') {
-            speedMul = Math.max(speedMul, 1.20 + 0.07 * (1 - p) * b.power);
+            speedMul = Math.max(speedMul, 1.20 + boost + 0.07 * (1 - p) * b.power);
             zoom += 0.012 * (1 - p) * b.power;
             flash = Math.max(flash, 0.012 * (1 - p) * b.power);
             payoff = Math.max(payoff, 0.45 * Math.sin(p * Math.PI) * b.power);
           } else { // tease
-            speedMul *= 0.92;
+            speedMul = Math.max(speedMul * 0.92, 1.1 + boost);
             zoom += 0.009 * Math.sin(p * Math.PI) * b.power;
             anticipation = Math.max(anticipation, 0.3 * Math.sin(p * Math.PI) * b.power);
           }
@@ -257,12 +265,12 @@ export function createDirector(seed = 'director', options = {}) {
       speedMul *= hyper ? 0.94 : 0.965;
     }
 
-    speedMul = clamp(speedMul, smooth ? 0.85 : hyper ? 0.08 : 0.06, smooth ? 1.35 : hyper ? 2.6 : 2.2);
+    speedMul = clamp(speedMul, rush ? 1.1 : smooth ? 0.85 : hyper ? 0.08 : 0.06, rush ? 1.85 : smooth ? 1.35 : hyper ? 2.6 : 2.2);
     zoom = clamp(zoom, smooth ? 1.04 : 1.03, smooth ? 1.11 : 1.14);
     // Keep camera drift inside the safe area even at minimum zoom.
     panX = clamp(panX, -0.012, 0.012);
     panY = clamp(panY, -0.012, 0.012);
-    const profile = smooth ? 'hyper-smooth' : hyper ? 'hyperdynamic' : 'cinematic';
+    const profile = rush ? 'hyper-rush' : smooth ? 'hyper-smooth' : hyper ? 'hyperdynamic' : 'cinematic';
     return {
       speedMul,
       zoom,
@@ -272,20 +280,20 @@ export function createDirector(seed = 'director', options = {}) {
       flash,
       anticipation: clamp(anticipation, 0, 1),
       payoff: clamp(payoff, 0, 1),
-      energy: clamp(0.75 + speedMul * 0.3 + payoff * 0.2, 0.55, smooth ? 1.25 : hyper ? 1.6 : 1.35),
+      energy: clamp(0.75 + speedMul * 0.3 + payoff * 0.2, 0.55, rush ? 1.5 : smooth ? 1.25 : hyper ? 1.6 : 1.35),
       kind,
       profile,
       loopSec,
     };
   }
 
-  return { sample, profile: smooth ? 'hyper-smooth' : hyper ? 'hyperdynamic' : 'cinematic', loopSec };
+  return { sample, profile: rush ? 'hyper-rush' : smooth ? 'hyper-smooth' : hyper ? 'hyperdynamic' : 'cinematic', loopSec };
 }
 
 // Screen-space accents drawn over any scene so the beat track reads everywhere.
 export function drawDirectorOverlay(c, w, h, dir) {
   if (!dir) return;
-  const soft = dir.profile === 'hyper-smooth' ? 0.45 : 1;
+  const soft = dir.profile === 'hyper-smooth' || dir.profile === 'hyper-rush' ? 0.45 : 1;
   if (dir.anticipation > 0.02) {
     const a = dir.anticipation * 0.16 * soft;
     const g = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.22, w / 2, h / 2, Math.max(w, h) * 0.72);

@@ -1,6 +1,24 @@
 // Hand-authored Hyperdynamic Loops idea pack. Kept separate from the generated research rows.
 export const HYPERDYNAMIC_IDEA_ROWS = [
   {
+    id: 'hyper_emoji_territory_war',
+    title: "Hyper Speed Emoji Territory War Battle Royale — Who's the best?! 🔥❄️⚡ #shorts",
+    channel: 'SatisfyLoop Hyper Lab',
+    subs: '210K',
+    multiplier: '88x',
+    views: '18.4M',
+    age: '1 day ago',
+  },
+  {
+    id: 'hyper_speed_smooth',
+    title: 'Hyper Speed Smooth Loop — Fast Motion, Zero Jitter ⚡ #satisfying #shorts',
+    channel: 'SatisfyLoop Hyper Lab',
+    subs: '180K',
+    multiplier: '72x',
+    views: '14.6M',
+    age: '2 days ago',
+  },
+  {
     id: 'hyper_0001',
     title: 'Hyperdynamic Loop — Whip-Pan Zoom Punch Chain 🔥 #satisfying #shorts',
     channel: 'SatisfyLoop Hyper Lab',

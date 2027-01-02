@@ -309,7 +309,14 @@ async function fetchRecentSearch(token, query, maxResults) {
 }
 
 async function researchCommand(flags) {
-  const token = await getAccessToken();
+  let token = null;
+  try {
+    token = await getAccessToken();
+  } catch (err) {
+    if (!flags['allow-local']) throw err;
+    console.warn(`[content-agent] Live YouTube research unavailable: ${err.message}`);
+    console.warn('[content-agent] Falling back to local viral ideas. Run: npm run server-upload -- login');
+  }
   const cfg = loadConfig();
   const regions = String(flags.regions || cfg.trendRegions || DEFAULT_REGIONS.join(','))
     .split(',')
@@ -318,8 +325,10 @@ async function researchCommand(flags) {
   const perRegion = Math.max(1, Math.min(50, Number(flags['per-region']) || 25));
   const items = [];
   const warnings = [];
+  if (!token) warnings.push('No usable YouTube token; used local viral-idea taxonomy only.');
 
   for (const region of regions) {
+    if (!token) break;
     try {
       const found = await fetchTrendingRegion(token, region, perRegion);
       items.push(...found);
@@ -330,7 +339,7 @@ async function researchCommand(flags) {
     }
   }
 
-  if (flags.search) {
+  if (flags.search && token) {
     const query = String(flags.search === true ? 'oddly satisfying shorts' : flags.search);
     try {
       const found = await fetchRecentSearch(token, query, Math.min(20, perRegion));
@@ -364,7 +373,7 @@ async function researchCommand(flags) {
     researchedAt: new Date().toISOString(),
     day: dayKey(),
     regions,
-    sources: flags.search ? 'youtube-trending+search' : 'youtube-trending',
+    sources: !token ? 'local-fallback' : flags.search ? 'youtube-trending+search' : 'youtube-trending',
     warnings,
     itemCount: analyzed.length,
     items: analyzed.slice(0, 200),
@@ -401,7 +410,8 @@ function buildPlans(flags, research) {
 
   for (let i = 0; i < count; i++) {
     const trend = trends.length ? trends[i % trends.length] : null;
-    const preferredId = trend?.matchedIdeaId || bestLocalIdea(trend?.title || 'oddly satisfying').idea.id;
+    const hottest = [...VIRAL_IDEAS].sort((a, b) => b.heat - a.heat);
+    const preferredId = trend?.matchedIdeaId || (i < 8 ? hottest[i % 8].id : bestLocalIdea(trend?.title || 'oddly satisfying').idea.id);
     const idea = nextIdea(preferredId, usedIdeas);
     usedIdeas.add(idea.id);
 
@@ -418,8 +428,9 @@ function buildPlans(flags, research) {
       palette: i % PALETTES.length,
       resolution: 'shorts',
       duration: 30,
-      speed: 1,
+      speed: idea.category === 'hyperdynamic' ? 2.4 : 1,
       gravity: 1,
+      motionProfile: idea.category === 'hyperdynamic' ? 'hyper-rush' : '',
       count: countForScene,
       size: 1,
       scale: SCALE_KEYS[i % SCALE_KEYS.length],
@@ -646,7 +657,7 @@ function planCommand(flags) {
 }
 
 async function runCommand(flags) {
-  await researchCommand(flags);
+  await researchCommand({ ...flags, 'allow-local': true });
   await planCommand(flags);
 }
 

@@ -2174,7 +2174,7 @@ export const VIRAL_SCENES = [
 
 export const IDEA_SCENE_MAP = {
   'ball-battle': ['softBallBattle'],
-  hyperdynamic: ['viralHyperLoop', 'viralEndlessDrop', 'viralRace'],
+  hyperdynamic: ['viralHyperLoop', 'emojiTerritoryWar', 'hyperVortex', 'turboRibbon', 'machMosaic', 'warpTunnel', 'viralEndlessDrop', 'viralRace'],
   'soft-body': ['viralSoftBody', 'viralEndlessDrop'],
   guessing: ['viralGuessSong', 'viralMarbleMusic', 'viralXylophone'],
   metronome: ['viralMetronome', 'viralMarbleMusic'],

@@ -99,9 +99,12 @@ export function resolveIdea(ideaId, seed = '', category = 'All') {
 // Pick an animated scene that visually matches the chosen idea's format.
 // Prefer the purpose-built viral scenes so the hook and the animation agree.
 export function sceneForIdea(idea, seed = '') {
+  if (idea?.id === 'hyper_emoji_territory_war') return 'emojiTerritoryWar';
   const ids = IDEA_SCENE_MAP[idea.category] || IDEA_SCENE_MAP.satisfying;
   const viralIds = ids.filter(id => String(id).startsWith('viral'));
+  const fastIds = ids.filter(id => ['emojiTerritoryWar', 'hyperVortex', 'turboRibbon', 'machMosaic', 'warpTunnel'].includes(id));
   const rng = createRng(`scene|${seed}|${idea.id}`);
+  if (fastIds.length && rng.chance(0.7)) return rng.pick(fastIds);
   return (viralIds.length && rng.chance(0.82)) ? rng.pick(viralIds) : rng.pick(ids);
 }
 
